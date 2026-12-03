@@ -588,3 +588,40 @@ MINED          = {WikiMatrix, OpenSubtitles, ParaCrawl, CCMatrix, CCAligned}
 
 **回归**：audit 23/23、test_clean 11/11、verify_v3 全 PASS；
 冒烟 10 步（含 2 次 eval + 存档）跑通，`[plan] 276 步/epoch × 2 = 552（被 --max-steps 截到 10）`。
+
+---
+
+## 十六、硬件自适应（src/autoenv.py）
+
+**问题**：代码能用 GPU，但要手工改；`evaluate.py` / `infer.py` 的 `--device` 写死
+`"cpu"`，在有卡的机器上训练用卡、评测退回 CPU；配置里没有 AMP；batch 固定 16384
+对显卡是杯水车薪。换台机器就要重新调参数，调错还看不出来。
+
+**做法**：启动时一次探测，算出一个 `Policy`，打印一行，落盘 `runs/*/policy.json`。
+
+| 维度 | 无卡 | 有卡 |
+|---|---|---|
+| device | cpu | cuda |
+| amp | off（CPU bf16 多数机器反而更慢） | bf16（不支持则 fp16 + GradScaler） |
+| batch_tokens | 配置值不变（实测最优） | 按显存放大，上限 6.25× / 131072 |
+| lr | ×1.0 | ×sqrt(batch 倍率)，上限 2.5 |
+| strata | 配置值（16） | ≤8（减少 kernel 启动开销） |
+| threads | 吃满全部核 | 核数 − 2（给数据侧留） |
+| prefetch | ≤4 核关闭，否则核数/4 | 核数/2，上限 8 |
+
+三条硬约束：
+
+1. **batch 与 lr 绑定**：只放大 batch 不调 lr 会悄悄改变训练动态，两者永远同进同退。
+2. **续训沿用 checkpoint**：sidecar `last.json` 存 `batch_tokens / lr_scale`，
+   `--resume` 时毫秒级读取并覆盖本次自动值——换机器不换优化轨迹。
+3. **有上界**：6.25× / 2.5×。再高的收益递减，小模型大 lr 容易发散。
+
+**配套**：`save_every` 加 5 分钟时间门（GPU 上 150 步只要 30 秒，会狂刷磁盘）；
+训练期评测 batch 在 GPU 上 16→32；`evaluate.py` 的 `--batch 0` 自动（CPU 32 / GPU 128）。
+
+**实测**（本机 2 核 CPU 真跑）：`[auto] 无 CUDA → 吃满 2 个 CPU 核，batch 保持配置值`
+→ 10 步 73 秒（含约 20 秒启动），与改动前一致；`policy.json` / `last.json` 正常生成；
+`--resume` 从 step 3 接续到 5。
+
+**验证**：`tests/test_autoenv.py` 用 monkeypatch 伪造 80G/24G/16G/8G bf16 与 4G fp16
+五种卡，逐项核对 batch、lr 缩放、显存预算、留核、strata 收紧；CPU 分支在本机真跑。

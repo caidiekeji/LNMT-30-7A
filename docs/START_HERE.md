@@ -101,6 +101,22 @@ bash scripts/session.sh 7.5
 它会自己判断"从头训"还是"`--resume` 续训"，并在 7.5 小时主动存盘退出（留 30 分钟余量）。
 日志写到 `logs/session_MMDD-HHMM.log`。
 
+**不需要传 `--device`**。启动时脚本会自动探测：
+
+```
+[auto] 无 CUDA → 吃满 8 个 CPU 核，batch 保持配置值（实测最优） | device=cpu amp=off batch_tokens=16384 ...
+```
+
+这行同时写进了 `runs/*/policy.json`，事后可查这台机器到底用了什么参数。
+如果以后换到带显卡的机器，**同一条命令**即可，会变成：
+
+```
+[auto] 检测到 NVIDIA A100 80.0 GB（bf16）→ batch 16384→102400（6.25×），lr ×2.50 | device=cuda amp=bf16 ...
+```
+
+batch 放大时学习率按 sqrt 同步缩放，二者是一组，不会只放大一个。续训时一律沿用
+checkpoint 里的 batch/lr（换机器也不改变优化轨迹）。
+
 看到这行就是正常收工，不是报错：
 
 ```

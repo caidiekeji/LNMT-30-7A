@@ -29,7 +29,8 @@ def main():
     ap.add_argument("--max-new", type=int, default=256)
     ap.add_argument("--beam", type=int, default=4)
     ap.add_argument("--ngram", type=int, default=3)
-    ap.add_argument("--device", default="cpu")
+    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu",
+                    help="默认有卡就用卡；纯 CPU 机器上行为与旧版一致")
     args = ap.parse_args()
 
     ck = torch.load(args.ckpt, map_location=args.device, weights_only=False)

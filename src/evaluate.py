@@ -85,12 +85,13 @@ def main():
     ap.add_argument("--data", required=True)
     ap.add_argument("--split", default="valid")
     ap.add_argument("--n", type=int, default=200, help="每个方向评测句数")
-    ap.add_argument("--batch", type=int, default=32)
+    ap.add_argument("--batch", type=int, default=0, help="0=自动（CPU 32 / GPU 128）")
     ap.add_argument("--beam", type=int, default=4, help="1 = greedy")
     ap.add_argument("--lp", type=float, default=1.0, help="length penalty alpha")
     ap.add_argument("--ngram", type=int, default=3, help="no-repeat n-gram (0=off)")
     ap.add_argument("--seed", type=int, default=1234, help="抽样种子，固定后不同版本可比")
-    ap.add_argument("--device", default="cpu")
+    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu",
+                    help="默认有卡就用卡；纯 CPU 机器上行为与旧版一致")
     ap.add_argument("--tokenizer", default=None,
                    help="分词器目录；默认 {data}/tokenizer，找不到时回退 meta.tokenizer_dir")
     ap.add_argument("--out", default=None)
@@ -126,13 +127,16 @@ def main():
         # 夹一句 200 token，cap 就从 60 变成 256，整体慢 4 倍）。
         idxs = idxs[np.argsort(src_len[idxs])]
         hyps, refs = [], []
-        for b in range(0, len(idxs), args.batch):
+        # 0 = 自动：CPU 32 句一批（长句峰值可控），GPU 128 句（beam=4 也只有 512 条序列，
+        # 远没吃满显存，批大一点能把每次评测从十几分钟压到几十秒）。
+        _bs = args.batch or (128 if str(args.device).startswith("cuda") else 32)
+        for b in range(0, len(idxs), _bs):
             if os.environ.get("NM_EVAL_TRACE"):
                 import resource
                 print(f"[mem] {LANGS[s_id]}->{LANGS[t_id]} batch@{b} "
                       f"peak {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024/1024:.2f} GB",
                       flush=True)
-            items = [ds[int(i)] for i in idxs[b:b + args.batch]]
+            items = [ds[int(i)] for i in idxs[b:b + _bs]]
             batch = collate(items)
             start = batch.tgt_lang.to(args.device) + LANG_OFFSET
             # 生成长度上限按源句长度走，而不是一律 cfg.max_len：没训好的模型不会吐 <eos>，

@@ -35,6 +35,7 @@ import numpy as np
 import torch.nn.functional as F
 import yaml
 
+from . import autoenv
 from .data import PackedParallel, collate, token_steps
 from .metrics import corpus_chrf
 from .model import ModelConfig, build_model
@@ -52,7 +53,9 @@ def parse_args():
     p.add_argument("--epochs", type=int, default=None)
     p.add_argument("--max-steps", type=int, default=None)
     p.add_argument("--lr", type=float, default=None)
-    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    p.add_argument("--device", default="auto",
+                   help="auto（默认）：有卡用卡、无卡吃满 CPU 核，参数自动配平；"
+                        "也可强制 cpu / cuda")
     p.add_argument("--seed", type=int, default=1234)
     p.add_argument("--dry-run", action="store_true",
                    help="只做数据体检，不训练（几秒出结论，开训前必跑）")
@@ -113,8 +116,10 @@ def evaluate(model, ds, tok, n_samples: int, device, max_new: int = 256, lang2id
         if not items:
             continue
         h, r = [], []
-        for i in range(0, len(items), 16):
-            b = collate(items[i:i + 16])
+        # 有卡时评测批也可以放大：16 句 × beam=4 在 GPU 上只用了零头的显存。
+        _bs = 32 if str(device).startswith("cuda") else 16
+        for i in range(0, len(items), _bs):
+            b = collate(items[i:i + _bs])
             b = {k: v.to(device) for k, v in vars(b).items()}
             logits = model(b["src"], b["src_mask"], b["tgt_in"], b["tgt_mask"])
             loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), b["tgt_out"].reshape(-1),
@@ -161,7 +166,18 @@ def main():
 
     torch.manual_seed(args.seed)
     os.makedirs(args.out, exist_ok=True)
-    device = torch.device(args.device)
+
+    # ---- 硬件自适应：一次算完，打印一行，落盘 policy.json ----
+    # 有卡：按显存放大 batch 并同步缩放 lr、开 bf16/fp16、给数据侧留核；
+    # 无卡：吃满所有核，batch 保持配置值（实测最优）。详见 src/autoenv.py。
+    pol = autoenv.plan(int(tcfg.get("batch_tokens", 16384)),
+                       int(tcfg.get("strata", 8)),
+                       batch_auto=bool(tcfg.get("auto_batch", True)),
+                       force_device=None if args.device == "auto" else args.device)
+    print(pol.line(), flush=True)
+    with open(os.path.join(args.out, "policy.json"), "w", encoding="utf-8") as f:
+        json.dump(pol.to_dict(), f, ensure_ascii=False, indent=2)
+    device = torch.device(pol.device)
 
     # ---- 启动即检查（这几条以前写在文档里靠人记）----
     from .guard import DataLock, check_disk, check_persistent
@@ -195,14 +211,31 @@ def main():
         print("[dry-run] 体检通过，未开始训练")
         return
 
+    # 续训必须沿用 checkpoint 的训练参数：换了机器而改变 batch/lr，step 计数、
+    # lr schedule、数据游标全部错位，等于把前一轮白扔。sidecar json 是毫秒级读取，
+    # 不必为了拿两个标量先 load 200MB 的权重。
+    if args.resume:
+        side = (args.resume[:-3] if args.resume.endswith(".pt") else args.resume) + ".json"
+        if os.path.exists(side):
+            try:
+                _m = json.load(open(side, encoding="utf-8"))
+            except Exception:
+                _m = {}
+            if _m.get("batch_tokens") and int(_m["batch_tokens"]) != pol.batch_tokens:
+                print(f"[auto] 续训沿用 checkpoint 的 batch_tokens={_m['batch_tokens']}"
+                      f"（本次自动值 {pol.batch_tokens} 不生效，避免改变优化轨迹）", flush=True)
+                pol.batch_tokens = int(_m["batch_tokens"])
+                pol.lr_scale = float(_m.get("lr_scale", 1.0))
+
     opt = torch.optim.AdamW(model.parameters(), lr=1e-3, betas=(0.9, 0.98),
                             eps=1e-9, weight_decay=0.01)
-    base_lr = args.lr or tcfg.get("lr", 1e-3)
+    # 显式 --lr 视为人工覆盖，不再乘自适应系数；否则配置 lr × 硬件自适应系数。
+    base_lr = args.lr if args.lr else tcfg.get("lr", 1e-3) * pol.lr_scale
     # warmup 按**总步数**算，不写死。v3 初版写死 4000，而 batch 提到 32768 后
     # 总步数只有约 4690，等于 85% 的训练都在升温、结束时 LR 仍是峰值的 92%，
     # 整个训练从未进入 decay 段。
     _cost = (np.diff(train_ds.src_off) + np.diff(train_ds.tgt_off) + 2)
-    _bpe = max(1, int(round(float(_cost.sum()) / max(tcfg.get("batch_tokens", 8192), 1))))
+    _bpe = max(1, int(round(float(_cost.sum()) / max(pol.batch_tokens, 1))))
     total_steps = _bpe * (args.epochs or tcfg.get("epochs", 10))
     # --max-steps 会提前停：此时 warmup 若按名义总步数算，整段训练都在升温。
     if args.max_steps:
@@ -215,10 +248,10 @@ def main():
     # 梯度累加已由「分层微批」取代：一个 step = strata 个微批，每批来自不同长度分位段。
     # 这样 padding 从约 54% 降到约 5%，而每步仍覆盖全部长度（详见 data.token_steps 的说明）。
     accum = tcfg.get("grad_accum", 1)
-    strata = int(tcfg.get("strata", 8))
+    strata = pol.strata
     if accum and accum > 1:
         print(f"[warn] grad_accum={accum} 已被 strata={strata} 取代，忽略 grad_accum", flush=True)
-    max_tokens = tcfg.get("batch_tokens", 8192)
+    max_tokens = pol.batch_tokens
     epochs = args.epochs or tcfg.get("epochs", 10)
     eval_every = tcfg.get("eval_every", 1000)
     save_every = tcfg.get("save_every", 1000)
@@ -283,6 +316,25 @@ def main():
             except OSError:
                 pass
         return tag
+    # fp16 需要 GradScaler 防下溢；bf16 的动态范围和 fp32 相同，不需要。
+    scaler = None
+    if pol.amp == "fp16":
+        try:
+            scaler = torch.amp.GradScaler("cuda")
+        except (AttributeError, TypeError):     # torch < 2.3
+            scaler = torch.cuda.amp.GradScaler()
+
+    # 数据侧预取：GPU 训练的真实瓶颈是"卡在等 CPU 拼 batch"，不是算力。
+    # 主线程做第 j 个前向时，第 j+1..n 个 micro 的 collate 已经在别的线程里跑完了。
+    from concurrent.futures import ThreadPoolExecutor
+    _pool = ThreadPoolExecutor(max_workers=pol.prefetch) if pol.prefetch > 1 else None
+    if _pool:
+        atexit.register(_pool.shutdown, wait=False)
+
+    def _load_micro(ids):
+        return collate([train_ds[i] for i in ids])
+
+    _last_save = [0.0]      # 最近一次落盘的墙钟时间，用于"至少隔 5 分钟再存"的限流
     toks_since_log = 0
     model.train()
 
@@ -305,6 +357,14 @@ def main():
                                          "vocab": tok.vocab_size, "seed": args.seed}},
                    tmp)
         os.replace(tmp, path)
+        # sidecar：只存几个标量。续训用它确认"batch/lr 不能因为换机器而变"，
+        # 毫秒级读取，不必为了两个数先 load 200MB 权重。
+        with open(path[:-3] + ".json", "w", encoding="utf-8") as f:
+            json.dump({"step": step, "batch_tokens": pol.batch_tokens,
+                       "lr_scale": pol.lr_scale, "amp": pol.amp,
+                       "device": str(device), "best_chrf": chrf,
+                       "total_steps": total_steps}, f)
+        _last_save[0] = time.time()
 
     # 实例到点停止会发 SIGTERM。收到就先落盘再退，把「丢最后 12 分钟」压到接近 0。
     _stop = {"flag": False}
@@ -331,18 +391,29 @@ def main():
             opt.zero_grad(set_to_none=True)
             n_micro = max(1, len(micros))
             loss_val = 0.0
-            for ids in micros:
-                b = collate([train_ds[i] for i in ids])
-                b = {k: v.to(device, non_blocking=True) for k, v in vars(b).items()}
-                logits = model(b["src"], b["src_mask"], b["tgt_in"], b["tgt_mask"])
-                loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)),
-                                       b["tgt_out"].reshape(-1),
-                                       ignore_index=mcfg.pad_id, label_smoothing=ls)
-                (loss / n_micro).backward()
+            futs = [_pool.submit(_load_micro, ids) for ids in micros] if _pool else None
+            for j in range(len(micros)):
+                cpu_b = futs[j].result() if _pool else _load_micro(micros[j])
+                b = {k: v.to(device, non_blocking=True) for k, v in vars(cpu_b).items()}
+                with autoenv.amp_ctx(pol):
+                    logits = model(b["src"], b["src_mask"], b["tgt_in"], b["tgt_mask"])
+                    loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)),
+                                           b["tgt_out"].reshape(-1),
+                                           ignore_index=mcfg.pad_id, label_smoothing=ls)
+                if scaler is not None:
+                    scaler.scale(loss / n_micro).backward()
+                else:
+                    (loss / n_micro).backward()
                 loss_val += float(loss.detach()) / n_micro
                 toks_since_log += int((b["tgt_out"] != mcfg.pad_id).sum() + b["src_mask"].sum())
-            torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
-            opt.step()
+            if scaler is not None:
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
+                scaler.step(opt)
+                scaler.update()
+            else:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
+                opt.step()
             loss = torch.tensor(loss_val)
             step += 1
 
@@ -398,7 +469,9 @@ def main():
                 for h, r in samples:
                     print(f"   hyp: {h}\n   ref: {r}")
 
-            if step % save_every == 0:
+            # 步数 + 时间双闸：CPU 上 150 步约 20 分钟，时间门不起作用（行为不变）；
+            # GPU 上 150 步可能只要 30 秒，只按步数存会把 200MB 往磁盘上狂刷。
+            if step % save_every == 0 and (time.time() - _last_save[0]) >= 300:
                 save("last", best_chrf)
 
         if step >= max_steps:
