@@ -27,7 +27,7 @@ cp scripts/prep.py scripts/prepare_data.py scripts/hf_source.py scripts/fetch_he
    scripts/fetch_corpus.py scripts/session.sh scripts/backup.sh \
    "$STAGE/scripts/"
 cp tests/verify_v3.py tests/test_preflight.py tests/test_clean.py tests/audit_v3.py tests/test_autoenv.py "$STAGE/tests/"
-cp configs/cpu_8core.yaml "$STAGE/configs/"
+cp configs/cpu_8core.yaml configs/overfit_small.yaml "$STAGE/configs/"
 
 # ---- 文档（审计三件套 + 质量闸门 + 工作约定）----
 cp docs/CHANGES_V3.md docs/DESIGN_V3.md docs/LESSONS.md docs/QUALITY_GATES.md \

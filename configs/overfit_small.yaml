@@ -1,0 +1,25 @@
+# 过拟合测试专用小配置：只用于"10 分钟证明管线正确"，不是训练配置。
+# 与 configs/cpu_8core.yaml 走的是同一套代码路径（同一 collate、同一语言 token
+# 布局、同一 beam search），只是把宽度和层数缩小，让 100 条样本能在几分钟内背下来。
+# 真正开训仍用 cpu_8core.yaml。
+model:
+  vocab_size: 32768
+  d_model: 256
+  n_heads: 8
+  enc_layers: 3
+  dec_layers: 3
+  ffn_dim: 1024
+  max_len: 256
+  dropout: 0.0
+  activation: gelu
+  tie_embeddings: true
+
+train:
+  lr: 3.0e-3
+  batch_tokens: 8192
+  strata: 16
+  epochs: 1
+  eval_every: 10**9
+  save_every: 10**9
+  label_smoothing: 0.0
+  clip_grad: 1.0
