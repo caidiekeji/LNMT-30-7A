@@ -8,11 +8,11 @@
   python -m src.train --config configs/cpu_8core.yaml --data data/v3 --out runs/v3
 
   # 2. resume after an interruption (fully resumable: model + optim + step + data cursor)
-  python -m src.train --config configs/cpu_8core.yaml --data data/v3 --out runs/v3 \
+  python -m src.train --config configs/cpu_8core.yaml --data data/v3 --out runs/v3 \\
       --resume runs/tiny_v1/last.pt
 
   # 3. continuous training round: new data, keep weights, lower LR
-  python -m src.train --config configs/cpu_8core.yaml --data data/v4 --out runs/v4 \
+  python -m src.train --config configs/cpu_8core.yaml --data data/v4 --out runs/v4 \\
       --init-from runs/tiny_v1/best.pt --lr 3e-4 --epochs 2
 """
 
@@ -21,11 +21,10 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import signal
 import os
+import signal
 import time
 
-import os
 import torch
 
 _n = int(os.environ.get('NM_THREADS', '0') or 0)
@@ -35,8 +34,9 @@ import numpy as np
 import torch.nn.functional as F
 import yaml
 
-from . import autoenv
+from . import autoenv, decode
 from .data import PackedParallel, collate, token_steps
+from .evaluate import stratified_sample
 from .metrics import corpus_chrf
 from .model import ModelConfig, build_model
 from .search import beam_search
@@ -79,23 +79,100 @@ def load_cfg(path: str) -> dict:
         return yaml.safe_load(f)
 
 
+def file_sha256(path: str, chunk: int = 1 << 20) -> str:
+    """整文件 sha256。用于把"数据换了"从"靠人记住"变成代码强制。
+
+    旧的数据指纹只记 len(train_ds) 和 vocab_size：换一份**条数相同**的数据
+    （改过滤阈值、换语料子集）能一路续训下去，loss 正常下降，而 token 分布已经变了。
+    """
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for blk in iter(lambda: f.read(chunk), b""):
+            h.update(blk)
+    return h.hexdigest()
+
+
 def lr_at(step: int, warmup: int, base_lr: float) -> float:
     """Linear warmup then inverse-sqrt decay; LR == base_lr exactly at step == warmup."""
     step = max(step, 1)
     return base_lr * min(step / warmup, (warmup / step) ** 0.5)
 
 
+def ce_loss(logits, tgt_out, pad_id: int, eos_id: int, label_smoothing: float = 0.0,
+            eos_weight: float = 1.0, reduction: str = "mean"):
+    """交叉熵，可选给 ``<eos>`` 位置加权，且 **EOS 不被 label smoothing 平滑**。
+
+    三处与旧实现的差异，都是实测/推演出来的真缺陷：
+
+    1. **分母固定为有效 token 数**。旧写法在 ``eos_weight>1`` 时除以 ``w.sum()``
+       （= n_valid + (ew-1)·n_eos），于是"每 token 的平均损失"随权重变化 ——
+       同一个模型、同一批数据，改 ``eos_weight`` 就让 loss 曲线整体移位，
+       续训时会被误读成"目标变了/模型退化"。现在分母恒为 n_valid，
+       权重只改变**分子里 EOS 那几项的占比**，量级稳定、曲线可比。
+    2. **EOS 位置不平滑**。``label_smoothing=0.1`` 会把 EOS 的 0.1 概率摊到整个
+       词表（32768 类），等于系统性削弱"该停了"的监督 —— 与我们要解决的拖尾
+       正好反向。现在 EOS 位用纯 nll。
+    3. **``eos_weight=1`` 且 ``label_smoothing=0`` 时与 ``F.cross_entropy`` 逐位相等**
+       （tests/test_search_guard.py 断言这一点），保证新实现没有偷偷改历史口径。
+
+    为什么需要 EOS 加权：过拟合实测里模型"学会内容、学不会停"——输出平均 36.4
+    token 而参考 12 token，28/100 到长度上限都没吐 ``<eos>``。根因是 ``<eos>``
+    只占目标 1/N 个 token，梯度贡献被正文淹没。
+
+    **只在从头训时有效**：对已收敛到错误局部解的 checkpoint 事后加权重训 100 步，
+    实测指标一位不动（chrF 85.4→85.4），必须在正式训练第一步就带上。
+    """
+    flat_logits = logits.reshape(-1, logits.size(-1)).float()
+    flat_tgt = tgt_out.reshape(-1)
+    valid = flat_tgt != pad_id
+    safe_tgt = torch.where(valid, flat_tgt, torch.zeros_like(flat_tgt))
+
+    logp = F.log_softmax(flat_logits, dim=-1)
+    nll = -logp.gather(1, safe_tgt.unsqueeze(1)).squeeze(1)
+
+    per = nll
+    if label_smoothing > 0:
+        # 复刻 PyTorch 的公式：loss = (1-eps)*nll + eps*(-mean_j logp_j)
+        smooth = -logp.sum(dim=-1) / logp.size(-1)
+        per = (1.0 - label_smoothing) * nll + label_smoothing * smooth
+        per = torch.where(flat_tgt == eos_id, nll, per)
+
+    vf = valid.to(per.dtype)
+    per = per * vf
+    n_valid = valid.sum().clamp(min=1).to(per.dtype)
+
+    if eos_weight == 1.0:
+        tot = per.sum()
+    else:
+        w = torch.where(flat_tgt == eos_id,
+                        torch.full_like(per, float(eos_weight)), torch.ones_like(per))
+        tot = (per * w).sum()
+
+    if reduction == "sum":
+        return tot
+    if reduction == "none":
+        return per
+    return tot / n_valid
+
+
 @torch.no_grad()
-def evaluate(model, ds, tok, n_samples: int, device, max_new: int = 256, lang2id=None,
-             beam: int = 4, label_smoothing: float = 0.0):
+def evaluate(model, ds, tok, n_samples: int, device, lang2id=None,
+             policy=None, label_smoothing: float = 0.0, eos_weight: float = 1.0):
     """分方向评估：每个方向单独算 chrF，再取宏平均。
 
     只看总平均会被大方向掩盖——ja 掉 10 分、en 涨 3 分，总分会显示"还行"。
     best.pt 按宏平均挑，宁可整体稳，不要某一方向崩。
 
-    beam 必须与验收口径一致（run_v3.sh 用 --beam 4）：v3 初版训练期用 greedy、
-    验收用 beam=4，两个配置下的最优 checkpoint 不一定是同一个。
+    **解码参数全部来自 ``policy``**（src/decode.py），这个函数不再自己算 cap。
+    旧写法在这里写 ``min(256, 96, 2*src+8)``，而 src/evaluate.py 写
+    ``max(96, 3*src+8)``：同一份权重，训练期 96 封顶选 best.pt、对外 256 报分，
+    "训练日志 70 / 最终评测 64"不是退化，是两把尺子。
+
+    返回 dict（原来是 6 元组）：额外给 eos 率 / 平均输出长度 / 截断率，
+    否则"chrF 高是因为会停"与"因为被截断"在日志里无法区分。
     """
+    policy = policy or decode.DEFAULT
     model.eval()
     inv = {v: k for k, v in (lang2id or {}).items()}
     by_dir = {}
@@ -103,59 +180,78 @@ def evaluate(model, ds, tok, n_samples: int, device, max_new: int = 256, lang2id
         key = (int(ds.langs[i][0]), int(ds.langs[i][1]))
         by_dir.setdefault(key, []).append(i)
     per = max(3, n_samples // max(1, len(by_dir)))
-    # 固定种子的随机抽样：旧写法取 by_dir[key][:per]，拿到的是文件顺序最前面的几条，
-    # 会长期用同一小批句子挑 best.pt，等于在 n 条固定样本上过拟合选择。
+    # 固定种子的分层抽样：旧写法是 rng.choice(pool, per)，短句占绝对多数时几乎抽不到
+    # 长句，而长句正是截断/束搜索最容易崩的地方，也就等于 best.pt 从没在长句上选过。
     rng = np.random.default_rng(1234)
+    lens = ds.lengths()
+    pos_cap = int(getattr(model.pos_emb, "num_embeddings", model.cfg.max_len + 2))
 
-    all_h, all_r, total_loss, total_tok = [], [], 0.0, 0
+    all_h, all_r = [], []
+    w_loss, raw_loss, total_tok = 0.0, 0.0, 0
     table, strict_scores = [], []
-    for key in sorted(by_dir):
-        pool = by_dir[key]
-        take = pool if len(pool) <= per else rng.choice(pool, per, replace=False).tolist()
-        items = [ds[int(i)] for i in take]
-        if not items:
-            continue
-        h, r = [], []
-        # 有卡时评测批也可以放大：16 句 × beam=4 在 GPU 上只用了零头的显存。
-        _bs = 32 if str(device).startswith("cuda") else 16
-        for i in range(0, len(items), _bs):
-            b = collate(items[i:i + _bs])
-            b = {k: v.to(device) for k, v in vars(b).items()}
-            logits = model(b["src"], b["src_mask"], b["tgt_in"], b["tgt_mask"])
-            loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), b["tgt_out"].reshape(-1),
-                                   ignore_index=model.cfg.pad_id, reduction="sum",
-                                   label_smoothing=label_smoothing)
-            total_loss += float(loss)
-            total_tok += int((b["tgt_out"] != model.cfg.pad_id).sum())
-            # 生成长度按**源句长度**封顶，与 src/evaluate.py 用同一套规则。
-            # 不封顶的后果：未收敛模型不会吐 <eos>，一律跑满 max_len=256 步 ——
-            # 12 方向 × 50 句 × beam=4 × 256 步，单次 eval 慢 5-10 倍，
-            # 而且输出是"256 个逗号"这种垃圾（实测冒烟），chrF 恒为 0 看不出任何信息。
-            # 96 个子词足够覆盖最长句的译文；2*src_max+8 给短句额外收紧。
-            src_max = int(b["src_mask"].sum(1).max())
-            cap = min(max_new, 96, 2 * src_max + 8)
-            # 评分不看护栏：no_repeat_ngram / repetition_guard 都保持默认关闭，
-            # 否则"分数"衡量的是护栏改写后的输出，不是模型本身。
-            out = beam_search(model, b["src"], b["src_mask"], b["tgt_lang"] + LANG_OFFSET,
-                              beam=beam, max_new_tokens=cap)
-            for row, tgt in zip(out.tolist(), b["tgt_out"].tolist()):
-                h.append(tok.decode(row))
-                r.append(tok.decode(tgt))
-        name = f"{inv.get(key[0], key[0])}->{inv.get(key[1], key[1])}"
-        sc = corpus_chrf(h, r)                                  # 对外口径（对齐 sacrebleu）
-        # 严格口径保留空白，词边界全错会直接掉分；宽松口径对此完全不敏感。
-        # best.pt 必须按严格口径挑，否则"词都粘在一起但字对"的 checkpoint 会赢。
-        sc_strict = corpus_chrf(h, r, strip_ws=False)
-        table.append((name, len(h), sc))
-        strict_scores.append(sc_strict)
-        all_h.extend(h)
-        all_r.extend(r)
-    model.train()
+    eos_hits, out_lens, cuts = [], [], []
+    try:
+        for key in sorted(by_dir):
+            pool = by_dir[key]
+            if len(pool) <= per:
+                take = list(pool)
+            else:
+                take = stratified_sample(np.asarray(pool), lens[np.asarray(pool)], per, rng)
+            items = [ds[int(i)] for i in take]
+            if not items:
+                continue
+            h, r = [], []
+            _bs = 32 if str(device).startswith("cuda") else 16
+            for i in range(0, len(items), _bs):
+                b = collate(items[i:i + _bs])
+                b = {k: v.to(device) for k, v in vars(b).items()}
+                logits = model(b["src"], b["src_mask"], b["tgt_in"], b["tgt_mask"])
+                n_valid = int((b["tgt_out"] != model.cfg.pad_id).sum())
+                # 两套 loss 同时记：raw 用于跨 checkpoint 比较（与 eos_weight 无关），
+                # weighted 才是真正优化的目标。只报一个会被误读成"模型退化/变好"。
+                w_loss += float(ce_loss(logits, b["tgt_out"], model.cfg.pad_id,
+                                        model.cfg.eos_id, label_smoothing=label_smoothing,
+                                        eos_weight=eos_weight)) * n_valid
+                raw_loss += float(ce_loss(logits, b["tgt_out"], model.cfg.pad_id,
+                                          model.cfg.eos_id, label_smoothing=label_smoothing,
+                                          eos_weight=1.0)) * n_valid
+                total_tok += n_valid
+                src_max = int(b["src_mask"].sum(1).max())
+                cap = policy.cap(src_max, model.cfg.max_len, pos_cap)
+                out = beam_search(model, b["src"], b["src_mask"],
+                                  b["tgt_lang"] + LANG_OFFSET,
+                                  **policy.kwargs(cap, scoring=True))
+                for row, tgt in zip(out.tolist(), b["tgt_out"].tolist()):
+                    g = row[1:]                       # 去掉起始 <tgt_lang>
+                    eos_hits.append(bool(g) and g[-1] == model.cfg.eos_id)
+                    out_lens.append(len(g))
+                    cuts.append(bool(g) and g[-1] != model.cfg.eos_id)
+                    h.append(tok.decode(row))
+                    r.append(tok.decode(tgt))
+            name = f"{inv.get(key[0], key[0])}->{inv.get(key[1], key[1])}"
+            sc = corpus_chrf(h, r)                                  # 对外口径（对齐 sacrebleu）
+            # 严格口径保留空白，词边界全错会直接掉分；宽松口径对此完全不敏感。
+            # best.pt 必须按严格口径挑，否则"词都粘在一起但字对"的 checkpoint 会赢。
+            sc_strict = corpus_chrf(h, r, strip_ws=False)
+            table.append((name, len(h), sc))
+            strict_scores.append(sc_strict)
+            all_h.extend(h)
+            all_r.extend(r)
+    finally:
+        model.train()
     micro = corpus_chrf(all_h, all_r)
     macro = sum(x[2] for x in table) / max(1, len(table))
     strict_macro = sum(strict_scores) / max(1, len(strict_scores))
-    return (total_loss / max(total_tok, 1), micro, macro, table,
-            list(zip(all_h[:3], all_r[:3])), strict_macro)
+    return {
+        "valid_loss": raw_loss / max(total_tok, 1),
+        "valid_loss_weighted": w_loss / max(total_tok, 1),
+        "chrf": micro, "macro": macro, "strict_macro": strict_macro,
+        "table": table,
+        "samples": list(zip(all_h[:3], all_r[:3])),
+        "eos_rate": float(np.mean(eos_hits)) if eos_hits else 0.0,
+        "avg_out_len": float(np.mean(out_lens)) if out_lens else 0.0,
+        "trunc_rate": float(np.mean(cuts)) if cuts else 0.0,
+    }
 
 
 def main():
@@ -200,6 +296,13 @@ def main():
     train_ds = PackedParallel(args.data, "train", mcfg.max_len, mcfg.max_len)
     valid_ds = PackedParallel(args.data, "valid", mcfg.max_len, mcfg.max_len)
     print(f"[data] train={len(train_ds)} valid={len(valid_ds)} vocab={tok.vocab_size}")
+    data_sha = file_sha256(os.path.join(args.data, "train.src.npy"))
+    # 解码策略：训练期评测、best.pt 选择、最终 evaluate.py 必须同一把尺子。
+    # 放在 dry-run 之前，开训前就能一眼确认口径（否则要等到第一次 eval 才看到）。
+    decode_pol = decode.DEFAULT
+    if tcfg.get("decode"):
+        decode_pol = decode.DecodePolicy.from_dict(tcfg["decode"])
+    print(f"[decode] {decode.describe(decode_pol)}", flush=True)
     # 开训前体检：切分版本、词表 sha256、方向齐全、**实测压缩率**、长度分布、验证集泄漏。
     # 少这一道，"用旧分词器生成的数据"会一路跑完几十小时，loss 还很好看。
     if not args.skip_preflight:
@@ -253,12 +356,30 @@ def main():
         print(f"[warn] grad_accum={accum} 已被 strata={strata} 取代，忽略 grad_accum", flush=True)
     max_tokens = pol.batch_tokens
     epochs = args.epochs or tcfg.get("epochs", 10)
-    eval_every = tcfg.get("eval_every", 1000)
-    save_every = tcfg.get("save_every", 1000)
+
+    def _cfg_int(key, default):
+        """配置里的整数必须能真转成 int。
+
+        YAML **不解析 Python 表达式**：写 ``eval_every: 10**9`` 读出来是字符串
+        ``"10**9"``，到 ``step % eval_every`` 才炸成 TypeError，而且是在第一个 step
+        之后才炸——前面已经花了时间加载数据和模型。这里提前用可读的信息拦下来。
+        """
+        v = tcfg.get(key, default)
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            raise SystemExit(
+                f"[config] train.{key}={v!r} 不是整数。YAML 不解析 Python 表达式，"
+                f"`10**9` 要写成 1000000000")
+
+    eval_every = _cfg_int("eval_every", 1000)
+    save_every = _cfg_int("save_every", 1000)
     max_steps = args.max_steps or tcfg.get("max_steps", 10 ** 9)
     clip = tcfg.get("clip_grad", 1.0)
     ls = tcfg.get("label_smoothing", 0.1)
-
+    # <eos> 位置额外加权：模型"不会停"的训练侧正解（详见 ce_loss 注释）。
+    # 1.0 = 关（历史行为），正式训练建议 2.0~3.0。checkpoint 里会记下来，续训沿用。
+    ew = float(tcfg.get("eos_weight", 1.0))
     start_step, best_chrf = 0, -1.0
     start_epoch, start_batch = 0, 0
     if args.init_from:
@@ -284,6 +405,9 @@ def main():
             bad.append(f"train {fp.get('train')} -> {len(train_ds)}")
         if fp.get("vocab") not in (None, tok.vocab_size):
             bad.append(f"vocab {fp.get('vocab')} -> {tok.vocab_size}")
+        if fp.get("src_sha") not in (None, data_sha):
+            bad.append(f"train.src.npy 内容变了 ({str(fp.get('src_sha'))[:12]} -> "
+                       f"{data_sha[:12]})")
         if bad:
             raise SystemExit("[resume] 拒绝续训，数据或词表已变化：" + "，".join(bad) +
                              "\n         请换 --out 目录从头训，或删掉旧 last.pt")
@@ -291,6 +415,18 @@ def main():
             raise SystemExit(
                 f"[resume] checkpoint 已到 epoch {start_epoch}，而本次 epochs={epochs}："
                 f"一个 batch 都不会训。请用 --epochs 提高总轮数，或从头训。")
+        # 目标函数（label smoothing / eos 权重）必须与 checkpoint 一致：中途换目标
+        # 会让 loss 曲线出现一段没有意义的跳变，且 best.pt 的比较基准失效。
+        _tobj = ck.get("train_objective") or {}
+        if _tobj.get("eos_weight") is not None and float(_tobj["eos_weight"]) != ew:
+            print(f"[resume] 沿用 checkpoint 的 eos_weight={_tobj['eos_weight']}"
+                  f"（本次配置是 {ew}），否则 loss 不可比", flush=True)
+            ew = float(_tobj["eos_weight"])
+        # 解码口径同理：换了 cap 规则/beam/lp，best_chrf 与历史值不可比，
+        # best.pt 的"历史最佳"会被一个不同尺子的低分刷掉。配置未显式覆盖时沿用 ckpt。
+        if not tcfg.get("decode"):
+            decode_pol = decode.from_checkpoint(ck)
+            print(f"[resume] 沿用 checkpoint 的解码口径：{decode.describe(decode_pol)}", flush=True)
 
     metrics_path = os.path.join(args.out, "metrics.jsonl")
     log_f = open(metrics_path, "a", encoding="utf-8")
@@ -353,8 +489,13 @@ def main():
                     "epoch": cursor["epoch"], "batch_idx": cursor["batch"],
                     "total_steps": total_steps,
                     "best_chrf": chrf, "config": mcfg.to_dict(), "tokenizer_dir": tok_dir,
+                    "train_objective": {"label_smoothing": ls, "eos_weight": ew},
+                    # 解码口径随权重一起走：没有它，事后无法回答"这个 best_chrf 是用
+                    # 哪套 cap/lp/ngram 算出来的"，也就无法判断两个 ckpt 能不能比。
+                    "decode_policy": decode_pol.to_dict(),
                     "data_fingerprint": {"train": len(train_ds), "valid": len(valid_ds),
-                                         "vocab": tok.vocab_size, "seed": args.seed}},
+                                         "vocab": tok.vocab_size, "seed": args.seed,
+                                         "src_sha": data_sha}},
                    tmp)
         os.replace(tmp, path)
         # sidecar：只存几个标量。续训用它确认"batch/lr 不能因为换机器而变"，
@@ -363,7 +504,7 @@ def main():
             json.dump({"step": step, "batch_tokens": pol.batch_tokens,
                        "lr_scale": pol.lr_scale, "amp": pol.amp,
                        "device": str(device), "best_chrf": chrf,
-                       "total_steps": total_steps}, f)
+                       "eos_weight": ew, "total_steps": total_steps}, f)
         _last_save[0] = time.time()
 
     # 实例到点停止会发 SIGTERM。收到就先落盘再退，把「丢最后 12 分钟」压到接近 0。
@@ -397,9 +538,8 @@ def main():
                 b = {k: v.to(device, non_blocking=True) for k, v in vars(cpu_b).items()}
                 with autoenv.amp_ctx(pol):
                     logits = model(b["src"], b["src_mask"], b["tgt_in"], b["tgt_mask"])
-                    loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)),
-                                           b["tgt_out"].reshape(-1),
-                                           ignore_index=mcfg.pad_id, label_smoothing=ls)
+                    loss = ce_loss(logits, b["tgt_out"], mcfg.pad_id, mcfg.eos_id,
+                                   label_smoothing=ls, eos_weight=ew)
                 if scaler is not None:
                     scaler.scale(loss / n_micro).backward()
                 else:
@@ -447,26 +587,32 @@ def main():
                 return
 
             if step % eval_every == 0:
-                vl, chrf, macro, dtab, samples, strict_macro = evaluate(
-                    model, valid_ds, tok, args.eval_samples, device, lang2id=lang2id,
-                    label_smoothing=ls)
-                rec = {"step": step, "valid_loss": round(vl, 4),
-                       "valid_chrf": round(chrf, 2), "valid_macro": round(macro, 2),
-                       "valid_macro_strict": round(strict_macro, 2)}
+                ev = evaluate(model, valid_ds, tok, args.eval_samples, device,
+                              lang2id=lang2id, policy=decode_pol,
+                              label_smoothing=ls, eos_weight=ew)
+                rec = {"step": step, "valid_loss": round(ev["valid_loss"], 4),
+                       "valid_loss_w": round(ev["valid_loss_weighted"], 4),
+                       "valid_chrf": round(ev["chrf"], 2), "valid_macro": round(ev["macro"], 2),
+                       "valid_macro_strict": round(ev["strict_macro"], 2),
+                       "eos_rate": round(ev["eos_rate"], 3),
+                       "avg_out_len": round(ev["avg_out_len"], 1),
+                       "trunc_rate": round(ev["trunc_rate"], 3)}
                 print("[eval]", rec, flush=True)
-                print("[eval]", " | ".join(f"{n}({c}):{s:.1f}" for n, c, s in dtab), flush=True)
-                log_f.write(json.dumps({**rec, "per_dir": {n: round(s, 2) for n, _, s in dtab}},
+                print("[eval]", " | ".join(f"{n}({c}):{s:.1f}" for n, c, s in ev["table"]),
+                      flush=True)
+                log_f.write(json.dumps({**rec,
+                                        "per_dir": {n: round(s, 2) for n, _, s in ev["table"]}},
                                        ensure_ascii=False) + "\n")
                 log_f.flush()
                 # best 按**严格口径**的宏平均挑：宽松口径看不见词边界错误，
                 # 用它选 checkpoint 会偏爱"字对但词全粘一起"的模型。
-                if strict_macro > best_chrf:
-                    best_chrf = strict_macro
-                    save("best", strict_macro)
+                if ev["strict_macro"] > best_chrf:
+                    best_chrf = ev["strict_macro"]
+                    save("best", best_chrf)
                 # 存 best_chrf（历史宏平均最佳），不是当前 micro：last.pt 是续训的入口，
                 # 它的 best_chrf 被写成当前值后，续训会以为"历史最佳=现在"，best.pt 从此不再更新。
                 save("last", best_chrf)
-                for h, r in samples:
+                for h, r in ev["samples"]:
                     print(f"   hyp: {h}\n   ref: {r}")
 
             # 步数 + 时间双闸：CPU 上 150 步约 20 分钟，时间门不起作用（行为不变）；
