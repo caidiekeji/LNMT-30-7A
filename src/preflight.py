@@ -29,7 +29,7 @@ from typing import Dict, List
 import numpy as np
 
 from .data import PackedParallel
-from .tokenizer import LANGS, TOKENIZER_VERSION, BPETokenizer
+from .tokenizer import EOS, LANGS, TOKENIZER_VERSION, BPETokenizer
 
 # 压缩率上限（tokens / 字符）。逐字切 CJK = 1.05，按标点切 + 32k 词表 = 0.55-0.61。
 # 取 0.95 是"旧分词器一定会被抓住、新分词器一定过得去"的分界。
@@ -182,7 +182,12 @@ def check_data(data_dir: str, min_per_dir: int = 200, sample_per_dir: int = 120,
             continue
         dsp = ds if split == "train" else PackedParallel(data_dir, "valid")
         hit = 0
-        idx = _sample_idx(len(dsp), 240)
+        # 小数据集（<5000 条）**全量扫**：抽样对"只有几条脏"的场景灵敏度太低，
+        # 而 smoke / 小语料正是逐条核对代价最低、也最容易被当场发现的那一档。
+        # 大数据集仍走固定种子抽样：prep 已在入库前清洗，这里的职责是抓"系统性脏"
+        # （实测旧数据 2.5% 的句子带 &quot;），不是抓单条。
+        idx = (np.arange(len(dsp)) if len(dsp) <= 5000
+               else _sample_idx(len(dsp), 480))
         m = len(idx)
         for i in idx:
             s_ids, t_ids = dsp[i][:2]
@@ -216,6 +221,20 @@ def check_data(data_dir: str, min_per_dir: int = 200, sample_per_dir: int = 120,
         return out
     overlap = len(_fp(ds, 2000) & _fp(dv, 2000))
     need(overlap == 0, f"train/valid 抽样出现 {overlap} 条相同句子（验证集泄漏）")
+
+    # ---- 9. 序列末位形态（推理侧依赖，必须与训练同构）
+    # 源端末尾带 <eos>、目标端末尾带 <eos>，是 collate 与 beam search 共同假设的前提。
+    # 一旦某天 pack 换成"源端不补 eos"，训练照常跑、loss 照常降，但推理侧
+    # （src/infer.py 用 tok.encode 会自带 eos）与训练就错开了一个 token 的语义——
+    # 这种偏移不会报错，只会让线上译文默默变差。所以放进开训闸门。
+    tail_bad = []
+    for i in _sample_idx(len(ds), 240):
+        s_ids, t_ids = ds[int(i)][:2]
+        if int(s_ids[-1]) != EOS or int(t_ids[-1]) != EOS:
+            tail_bad.append(int(i))
+    need(not tail_bad,
+         f"{len(tail_bad)}/240 条样本末位不是 <eos>（示例 idx={tail_bad[:3]}）："
+         f"源端/目标端都必须以 <eos> 结尾，否则推理与训练语义错位")
 
     report = {
         "data_dir": os.path.abspath(data_dir),
