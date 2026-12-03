@@ -20,13 +20,13 @@ cd "$ROOT"
 mkdir -p "$STAGE/src" "$STAGE/scripts" "$STAGE/tests" "$STAGE/configs" "$STAGE/docs" "$STAGE/data/ship"
 cp src/__init__.py src/clean.py src/data.py src/dedup.py src/evaluate.py src/infer.py \
    src/metrics.py src/model.py src/preflight.py src/search.py src/tokenizer.py src/train.py \
-   src/guard.py src/autoenv.py \
+   src/guard.py src/autoenv.py src/decode.py \
    "$STAGE/src/"
 cp scripts/prep.py scripts/prepare_data.py scripts/hf_source.py scripts/fetch_heldout.py scripts/calibrate_sim.py \
    scripts/harvest_opus.py scripts/overfit_test.py scripts/progress.py scripts/make_pure_v3.sh \
    scripts/fetch_corpus.py scripts/session.sh scripts/backup.sh \
    "$STAGE/scripts/"
-cp tests/verify_v3.py tests/test_preflight.py tests/test_clean.py tests/audit_v3.py tests/test_autoenv.py "$STAGE/tests/"
+cp tests/verify_v3.py tests/test_preflight.py tests/test_clean.py tests/audit_v3.py tests/test_autoenv.py tests/test_search_guard.py tests/test_label_pipeline.py "$STAGE/tests/"
 cp configs/cpu_8core.yaml configs/overfit_small.yaml "$STAGE/configs/"
 
 # ---- 文档（审计三件套 + 质量闸门 + 工作约定）----
@@ -71,7 +71,7 @@ fi
 # prepare_data.py 漏掉了，用户解包后 prep.py 直接 ModuleNotFoundError。
 # 任何模块导不进来即打包失败。
 IMPORT_FAIL=0
-for m in clean data dedup evaluate infer metrics model preflight search tokenizer train guard autoenv; do
+for m in clean data dedup evaluate infer metrics model preflight search tokenizer train guard autoenv decode; do
   ( cd "$STAGE" && PYTHONDONTWRITEBYTECODE=1 python -c "import src.$m" ) >/dev/null 2>&1 || {
     echo "[fail] import src.$m 失败"; ( cd "$STAGE" && python -c "import src.$m" 2>&1 | tail -2 ); IMPORT_FAIL=1; }
 done

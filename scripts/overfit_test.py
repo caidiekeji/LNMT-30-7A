@@ -23,6 +23,7 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from src import decode                                # noqa: E402
 from src.data import PackedParallel, collate          # noqa: E402
 from src.model import ModelConfig, build_model        # noqa: E402
 from src.metrics import corpus_chrf                   # noqa: E402
@@ -93,6 +94,7 @@ def main():
     print(f"[overfit] 取样 {len(picks)} 条，方向 {sorted(set(dirs))}")
 
     model = build_model(mcfg, "cpu")
+    pos_cap = int(getattr(model.pos_emb, "num_embeddings", mcfg.max_len + 2))
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr)
     items = [ds[i] for i in picks]
     # 按源句长度排序后切微批。100 条挤成一个 batch 时，整个张量被最长那句
@@ -149,9 +151,10 @@ def main():
         # 生成长度按源句封顶：不封顶时每句都跑满 256 步，100 条在 2 核上要跑十几分钟，
         # 而且没收敛的模型会吐一长串重复 token，看不出问题在哪。
         src_max = int(one.src_mask.sum(1).max())
-        cap = min(mcfg.max_len, 96, 2 * src_max + 8)
-        out = beam_search(model, one.src, one.src_mask, one.tgt_lang + LANG_OFFSET, beam=1,
-                          max_new_tokens=cap)
+        # 与正式评测同一套 cap 规则（以前这里是第三套：min(256, 96, 2*src+8)）。
+        cap = decode.DEFAULT.cap(src_max, mcfg.max_len, pos_cap)
+        out = beam_search(model, one.src, one.src_mask, one.tgt_lang + LANG_OFFSET,
+                          **decode.DEFAULT.with_(beam=1).kwargs(cap, scoring=True))
         h = tok.decode(out.tolist()[0][1:])
         r = tok.decode(one.tgt_out.tolist()[0])
         hyps.append(h)
