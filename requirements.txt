@@ -1,0 +1,10 @@
+# 训练（GPU 机器）
+torch>=2.2
+numpy>=1.24
+pyyaml>=6.0
+# 导出/量化
+onnx>=1.15
+onnxruntime>=1.17
+# 可选：更好的 BLEU、更大的语料清洗
+sacrebleu>=2.4
+opencc-python-reimplemented>=0.1.7

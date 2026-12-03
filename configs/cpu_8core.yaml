@@ -1,0 +1,49 @@
+# CPU 预设：魔搭免费 CPU 环境（8 核 32G，ubuntu22.04-py312-torch2.3.1）
+#
+# 与 v2 的关键差异：
+#   * activation: gelu（原 relu 是为 Xtensa int8 选的，部署约束已解除）
+#   * 语言条件改为 token 前置（源端 <lang> 前缀、目标端 <lang> 作为 decoder 起始 token），
+#     不再用 embedding 相加，decoder 直接知道该输出哪种语言
+#   * max_len 256 不变；pos_emb 内部已放宽到 max_len+2 以容纳语言 token
+#   * eval_every 2000（不是 1000）：单次评测 7200 句 beam=4 约 13 分钟，1000 步一次会吃掉 3.5 小时
+#   * batch_tokens 保持 16384：32768 的峰值内存实测约 21 GB（见 train 段注释），换不到吞吐
+#
+# 时间账（8 核，v2 实测 6.23 秒/步 @16k tokens）：
+#   96 万对 × 40 token ≈ 3840 万 token/epoch ≈ 2344 步 @16k
+#   8 epoch ≈ 1.9 万步 ≈ 34 小时 ≈ 5 次会话（单次上限 8 小时）
+model:
+  vocab_size: 32768
+  d_model: 384
+  n_heads: 8
+  enc_layers: 4
+  dec_layers: 4
+  ffn_dim: 1536
+  dropout: 0.1
+  max_len: 256
+  activation: gelu
+  tie_embeddings: true
+
+train:
+  lr: 7.0e-4
+  warmup_ratio: 0.05     # 按实际总步数算（train.py 启动时打印 [plan]），不写死步数
+  # batch 回到 16384：不是保守，是实测。
+  # 29.2M 模型 + vocab 32768，logits 活化 = B*T*V*4B，内存随 token 近线性增长
+  # （本机实测 0.62 GB / 1k token）：16384 token ≈ 10.5 GB，32768 token ≈ 21 GB。
+  # 32G 机器跑 21GB 会让 page cache 见底、CPU 侧 IO 抖动；且 2k/4k token 两档实测
+  # 吞吐几乎相同（2470 vs 2540 tok/s），加大 batch 换不到效率，只换到内存风险。
+  batch_tokens: 16384
+  # 一个优化步切成 16 个微批，每个来自不同的长度分位段（src/data.py: token_steps）。
+  # 实测（真实长度分布）：纯随机填充率 0.46 → 一半算力喂给 padding；
+  # 按长度排序填充率 0.98 但每步只在一个长度点上采梯度（P0-6）；
+  # 分层微批同时拿到 0.97~0.99 的填充率和与随机相当的长度混合。
+  strata: 16
+  # 轮数是"补丁"，数据量才是"药"。per_pair=80000 → 12 方向 96 万对 ≈ 38M token/epoch。
+  #   8 epoch ≈ 3.0 亿 token ≈ 34 小时（6.23 s/step × 2214 步 × 8）≈ 5 次会话
+  # Chinchilla 参考（29M×20 = 5.85 亿）还差一半，想补就加 per_pair，不要靠加 epoch。
+  epochs: 8
+  # 每次评测 = 600 句 × 12 方向 = 7200 句 beam=4，8 核约 13 分钟。
+  # 1000 步一次会吃掉 3.5 小时，改 2000 步（≈每 epoch 一次）。
+  eval_every: 2000
+  save_every: 300
+  label_smoothing: 0.1
+  clip_grad: 1.0
