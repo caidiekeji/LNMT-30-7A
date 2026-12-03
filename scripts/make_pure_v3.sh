@@ -20,10 +20,11 @@ cd "$ROOT"
 mkdir -p "$STAGE/src" "$STAGE/scripts" "$STAGE/tests" "$STAGE/configs" "$STAGE/docs" "$STAGE/data/ship"
 cp src/__init__.py src/clean.py src/data.py src/dedup.py src/evaluate.py src/infer.py \
    src/metrics.py src/model.py src/preflight.py src/search.py src/tokenizer.py src/train.py \
+   src/guard.py \
    "$STAGE/src/"
 cp scripts/prep.py scripts/prepare_data.py scripts/hf_source.py scripts/fetch_heldout.py scripts/calibrate_sim.py \
    scripts/harvest_opus.py scripts/overfit_test.py scripts/progress.py scripts/make_pure_v3.sh \
-   scripts/fetch_corpus.py scripts/session.sh \
+   scripts/fetch_corpus.py scripts/session.sh scripts/backup.sh \
    "$STAGE/scripts/"
 cp tests/verify_v3.py tests/test_preflight.py tests/test_clean.py tests/audit_v3.py "$STAGE/tests/"
 cp configs/cpu_8core.yaml "$STAGE/configs/"

@@ -4,9 +4,12 @@
 #   bash scripts/session.sh           # 默认 7.5 小时一轮（留 30 分钟余量存盘）
 #   bash scripts/session.sh 7         # 7 小时一轮
 #
-# 脚本自己判断是"从头训"还是"续训"，你不需要记两条命令。
-set -euo pipefail
+# 你不需要记 --resume、不需要判断从头还是续训、也不需要怕误删 last.pt：
+# 这个脚本自己处理。四条"绝对不要做"的规则已经写进代码（src/guard.py），
+# 违反了会直接报错退出，而不是等你踩坑。
+set -uo pipefail
 cd "$(dirname "$0")/.."
+ROOT="$(pwd)"
 
 HOURS="${1:-7.5}"
 DATA="${DATA:-data/v3}"
@@ -15,38 +18,78 @@ CONF="${CONF:-configs/cpu_8core.yaml}"
 LOGDIR="logs"
 mkdir -p "$LOGDIR" "$OUT"
 
-need_gb=$(python -c "print(8)")
-free_gb=$(df -BG --output=avail . | tail -1 | tr -dc '0-9')
-echo "[session] 磁盘可用 ${free_gb} GB，本轮上限 ${HOURS}h"
+echo "────────────────────────────────────────────────────"
+echo " LNMT-30-7A · 一轮训练"
+echo " 项目 $ROOT"
+echo " 上限 ${HOURS}h（平台硬停 8h，提前 30 分钟主动存盘）"
+echo "────────────────────────────────────────────────────"
 
-# 打包产物没就绪就别开训——空跑 7.5 小时比什么都亏
+# ---- 1. 路径检查：不在 /mnt/workspace 就拒绝 ----
+if [ -d /mnt/workspace ] && [ -z "${NM_ALLOW_NONPERSISTENT:-}" ]; then
+  case "$ROOT" in
+    /mnt/workspace/*) ;;
+    *)
+      echo "[guard] 项目在 $ROOT，不在 /mnt/workspace 下。"
+      echo "        魔搭只有 /mnt/workspace 持久化，其他位置实例一停就清空。"
+      echo "        修：mv \"$ROOT\" /mnt/workspace/ && cd /mnt/workspace/$(basename "$ROOT") && bash scripts/session.sh"
+      exit 1
+      ;;
+  esac
+fi
+
+# ---- 2. 上次被误删的 last.pt 自动从快照恢复 ----
+if [ ! -f "$OUT/last.pt" ]; then
+  LATEST="$(ls -1t "$OUT"/snap_*.pt 2>/dev/null | head -1 || true)"
+  if [ -n "${LATEST:-}" ]; then
+    cp "$LATEST" "$OUT/last.pt"
+    echo "[recover] last.pt 不存在，已从 $(basename "$LATEST") 自动恢复（不用你手动救）"
+  fi
+fi
+
+# ---- 3. 打包产物没就绪就别开训 ----
 for f in "$DATA/meta.json" "$DATA/train.src.npy" "$DATA/tokenizer/merges.txt"; do
   if [ ! -f "$f" ]; then
     echo "[session] 缺少 $f"
-    echo "          先跑：python scripts/prep.py --out $DATA --raw data/raw --per-pair 150000"
+    echo "          先跑：python scripts/prep.py --out $DATA --raw data/raw --per-pair 50000"
     exit 1
   fi
 done
 
+# ---- 4. 磁盘 ----
+FREE_GB=$(df -BG --output=avail . | tail -1 | tr -dc '0-9')
+echo "[session] 磁盘可用 ${FREE_GB} GB"
+if [ "${FREE_GB:-0}" -lt 6 ] && [ -z "${NM_ALLOW_LOW_DISK:-}" ]; then
+  echo "[session] 余量不足 6 GB。旧的快照可以先清：ls -1t $OUT/snap_*.pt"
+  exit 1
+fi
+
 COMMON=(--config "$CONF" --data "$DATA" --out "$OUT"
         --eval-samples 2400 --min-per-dir 200 --max-hours "$HOURS")
+LOG="$LOGDIR/session_$(date +%m%d-%H%M).log"
+echo "[session] 日志 -> $LOG"
 
+# ---- 5. 跑。不用 exec：跑完还要做备份提示 ----
 if [ -f "$OUT/last.pt" ]; then
-  STEP=$(python -c "
-import torch,sys
-try:
-    d=torch.load('$OUT/last.pt',map_location='cpu',weights_only=False)
-    print(f\"step={d.get('step')} epoch={d.get('epoch')} best={d.get('best_chrf',-1):.2f}\")
-except Exception as e:
-    print('读取失败:',e)
-" 2>/dev/null || echo "读取失败")
-  echo "[session] 发现 $OUT/last.pt（$STEP），续训"
-  LOG="$LOGDIR/session_$(date +%m%d-%H%M).log"
-  echo "[session] 日志 -> $LOG"
-  exec python -m src.train "${COMMON[@]}" --resume "$OUT/last.pt" 2>&1 | tee -a "$LOG"
+  echo "[session] 发现 checkpoint，续训"
+  python -m src.train "${COMMON[@]}" --resume "$OUT/last.pt" 2>&1 | tee -a "$LOG"
 else
-  echo "[session] 无 checkpoint，从头开始"
-  LOG="$LOGDIR/session_$(date +%m%d-%H%M).log"
-  echo "[session] 日志 -> $LOG"
-  exec python -m src.train "${COMMON[@]}" 2>&1 | tee -a "$LOG"
+  echo "[session] 无 checkpoint，从头训"
+  python -m src.train "${COMMON[@]}" 2>&1 | tee -a "$LOG"
 fi
+RC=${PIPESTATUS[0]}
+
+echo
+echo "────────────────────────────────────────────────────"
+if [ "$RC" -ne 0 ]; then
+  echo " 本轮异常退出 rc=$RC，看 $LOG 末尾"
+else
+  echo " 本轮正常收工"
+fi
+ls -1t "$OUT"/*.pt 2>/dev/null | head -3 | while read -r f; do
+  echo "   $(basename "$f")  $(du -h "$f" | cut -f1)"
+done
+echo
+echo " 下一轮：bash scripts/session.sh $HOURS"
+echo " 异地备份（防实例被删，建议每 2-3 轮做一次）：bash scripts/backup.sh"
+echo "────────────────────────────────────────────────────"
+exit "$RC"

@@ -163,6 +163,16 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     device = torch.device(args.device)
 
+    # ---- 启动即检查（这几条以前写在文档里靠人记）----
+    from .guard import DataLock, check_disk, check_persistent
+    check_persistent(os.getcwd(), "项目目录")
+    check_persistent(args.out, "输出目录")
+    check_disk(args.out, need_gb=8.0)
+    # 持锁到进程结束：prep.py 会检查这把锁，避免训练中重写 .npy
+    data_lock = DataLock(args.data).acquire()
+    import atexit
+    atexit.register(data_lock.release)
+
     import json as _json
     _meta = _json.load(open(f"{args.data}/meta.json", encoding="utf-8"))
     lang2id = _meta.get("lang2id", {})

@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from prepare_data import fetch_pair          # noqa: E402  复用下载逻辑
 import hf_source                              # noqa: E402  国内镜像语料
 from src.dedup import Deduper                      # noqa: E402
+from src.guard import assert_no_training, check_disk, check_persistent  # noqa: E402
 from src.clean import clean_pair                    # noqa: E402
 from src.tokenizer import train_bpe           # noqa: E402
 
@@ -352,6 +353,11 @@ def main():
     ap.add_argument("--sim-model", default="sentence-transformers/LaBSE",
                     help="语义模型，CPU 建议 paraphrase-multilingual-MiniLM-L12-v2")
     args = ap.parse_args()
+    # 开打包前先过三关：路径是否持久、磁盘够不够、有没有训练正在读这份数据
+    check_persistent(os.getcwd(), "项目目录")
+    check_persistent(args.out, "输出目录")
+    check_disk(args.out, need_gb=6.0)
+    assert_no_training(args.out)
     global LOCAL_DIR
     LOCAL_DIR = args.local_dir if args.local_dir and os.path.isdir(args.local_dir) else None
     print(f"[local] 预筛包目录: {LOCAL_DIR or '（无）'}", flush=True)
