@@ -44,6 +44,6 @@ train:
   # 每次评测 = 600 句 × 12 方向 = 7200 句 beam=4，8 核约 13 分钟。
   # 1000 步一次会吃掉 3.5 小时，改 2000 步（≈每 epoch 一次）。
   eval_every: 2000
-  save_every: 300
+  save_every: 150          # 每 150 步存一次（约 12 分钟）；平台 8 小时硬停，最多丢 12 分钟
   label_smoothing: 0.1
   clip_grad: 1.0

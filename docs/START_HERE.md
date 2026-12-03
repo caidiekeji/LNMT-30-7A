@@ -90,25 +90,33 @@ python -m src.train --config configs/cpu_8core.yaml --data data/v3 --out runs/v3
 
 ---
 
-## 6. 正式训练
+## 6. 正式训练：**一轮 7.5 小时，跑完再跑下一轮**
+
+平台单次最长 8 小时、到点 SIGKILL。所以不要试图一次跑完，用 `session.sh`：
 
 ```bash
-nohup python -m src.train --config configs/cpu_8core.yaml --data data/v3 --out runs/v3 \
-  --eval-samples 2400 --min-per-dir 200 > logs/train_v3.log 2>&1 &
-tail -f logs/train_v3.log
+bash scripts/session.sh 7.5
 ```
 
-`--eval-samples 2400` = 每方向 200 句算 chrF，95% CI 半宽约 2 分。
+它会自己判断"从头训"还是"`--resume` 续训"，并在 7.5 小时主动存盘退出（留 30 分钟余量）。
+日志写到 `logs/session_MMDD-HHMM.log`。
+
+看到这行就是正常收工，不是报错：
+
+```
+[max-hours] 已跑 7.50h，主动保存 snap_1203-2230.pt 并退出 (step=xxxxx)
+```
+
+**下一轮原样再跑 `bash scripts/session.sh 7.5`**，脚本会自己接上，不用你记得传 `--resume`。
+
+存盘策略：`save_every: 150`（约 12 分钟）+ 退出时带时间戳的 `snap_*.pt` +
+`torch.save` 走原子写（`.tmp` → `os.replace`）。最坏情况丢 12 分钟，不会出现
+"ckpt 写坏、上一份也没了"。
+
+> 数据保障的完整设计、8 小时节奏表、出事后的恢复步骤，见 **`docs/BACKUP.md`**。
+
+`--eval-samples 2400` 已写进脚本 = 每方向 200 句算 chrF，95% CI 半宽约 2 分。
 写成 600（默认）时每方向只有 50 句、半宽 4.5 分，`best.pt` 的选择基本等于随机。
-
-**断了怎么续**（实例被回收、手动停都一样）：
-
-```bash
-python -m src.train --config configs/cpu_8core.yaml --data data/v3 --out runs/v3 \
-  --resume runs/v3/last.pt --eval-samples 2400
-```
-
-`last.pt` 里存了 `(epoch, batch_idx)`，从断点那一步接续，不重跑已训过的批次。
 
 ---
 

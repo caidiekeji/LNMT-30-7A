@@ -59,6 +59,11 @@ def parse_args():
     p.add_argument("--skip-preflight", action="store_true",
                    help="跳过体检（不建议；只在你明确知道数据是刚生成的时候用）")
     p.add_argument("--min-per-dir", type=int, default=200, help="每个方向最少样本数")
+    p.add_argument("--max-hours", type=float, default=None,
+                   help="墙钟上限（小时）。到点主动存盘退出，不等平台 SIGKILL。"
+                        "魔搭免费实例单次最长 8 小时，**必须**传 7.5 留出存盘时间")
+    p.add_argument("--snap-keep", type=int, default=3,
+                   help="保留几个带时间戳的 snapshot（每个约 200MB，默认 3 个）")
     p.add_argument("--eval-samples", type=int, default=600,
                    help="训练中途评测总句数；12 方向时会平分，600 → 每方向 50 句。"
                         "v3 初版默认 128（每方向 10 句），macro 的 95%% CI 半宽约 4.5 分，"
@@ -249,17 +254,47 @@ def main():
     step = start_step
     cursor = {"epoch": start_epoch, "batch": start_batch}
     t0 = time.time()
+    run_t0 = time.time()          # 本 session 的起点（用于 --max-hours 墙钟保护）
+
+    def _snapshot():
+        """存一份带时间戳的 checkpoint，并只保留最近 snap_keep 个。
+
+        为什么要额外存：last.pt 是被反复覆盖的同一个文件。一旦某次保存写坏、
+        或者续训时误用了旧 ckpt 覆盖回去，就没有任何回退点。带时间戳的 snapshot
+        是"绝不丢数据"的最后一道——最坏情况回到十几分钟前，而不是从头再来。
+        """
+        import glob as _glob
+        tag = f"snap_{time.strftime('%m%d-%H%M')}"
+        save(tag, best_chrf)
+        snaps = sorted(_glob.glob(os.path.join(args.out, "snap_*.pt")))
+        for old_p in snaps[:-max(1, args.snap_keep)]:
+            try:
+                os.remove(old_p)
+            except OSError:
+                pass
+        return tag
     toks_since_log = 0
     model.train()
 
     def save(tag: str, chrf: float):
+        """**原子写**。这条不是洁癖，是"绝不丢数据"的核心。
+
+        直接 ``torch.save(path)`` 会先截断目标文件再写：如果平台在写 200MB ckpt 的
+        中途 SIGKILL（8 小时到点就是这样，不给任何信号），``last.pt`` 会变成半个文件、
+        既读不出来、又已经把上一份好的覆盖没了 —— 一次断电丢掉整轮训练。
+        改成写 ``.tmp`` 再 ``os.replace``：replace 在同一文件系统内是原子的，
+        要么是完整的旧文件，要么是完整的新文件，不存在中间态。
+        """
+        path = os.path.join(args.out, f"{tag}.pt")
+        tmp = path + ".tmp"
         torch.save({"model": model.state_dict(), "optim": opt.state_dict(), "step": step,
                     "epoch": cursor["epoch"], "batch_idx": cursor["batch"],
                     "total_steps": total_steps,
                     "best_chrf": chrf, "config": mcfg.to_dict(), "tokenizer_dir": tok_dir,
                     "data_fingerprint": {"train": len(train_ds), "valid": len(valid_ds),
                                          "vocab": tok.vocab_size, "seed": args.seed}},
-                   os.path.join(args.out, f"{tag}.pt"))
+                   tmp)
+        os.replace(tmp, path)
 
     # 实例到点停止会发 SIGTERM。收到就先落盘再退，把「丢最后 12 分钟」压到接近 0。
     _stop = {"flag": False}
@@ -313,8 +348,21 @@ def main():
 
             if _stop["flag"]:
                 save("last", best_chrf)
+                _snapshot()
                 log_f.flush()
-                print(f"[sigterm] 已保存 last.pt (step={step})，安全退出", flush=True)
+                print(f"[sigterm] 已保存 last.pt + snapshot (step={step})，安全退出", flush=True)
+                return
+
+            # 墙钟保护：平台到点直接 SIGKILL，不会给我们存盘的机会。
+            # 必须在它之前主动退出，且留足余量（保存 200MB ckpt 约 2-5 秒，
+            # 但磁盘繁忙时可能更久）。
+            if args.max_hours and (time.time() - run_t0) > args.max_hours * 3600:
+                save("last", best_chrf)
+                tag = _snapshot()
+                log_f.flush()
+                el = (time.time() - run_t0) / 3600
+                print(f"[max-hours] 已跑 {el:.2f}h，主动保存 {tag}.pt 并退出 "
+                      f"(step={step})。下一轮用 --resume runs/*/last.pt 接续", flush=True)
                 return
 
             if step % eval_every == 0:
@@ -347,6 +395,7 @@ def main():
             break
 
     save("last", best_chrf)
+    _snapshot()
     log_f.close()
     print(f"[done] step={step} best_chrf={best_chrf:.2f} -> {args.out}")
 

@@ -10,6 +10,7 @@
 | 想做什么 | 看这里 |
 |---|---|
 | **在魔搭上从零开训** | [`docs/START_HERE.md`](docs/START_HERE.md) |
+| **数据绝不丢（8 小时限制下的保障）** | [`docs/BACKUP.md`](docs/BACKUP.md) |
 | 了解设计取舍 | [`docs/DESIGN_V3.md`](docs/DESIGN_V3.md) |
 | 验收标准 | [`docs/QUALITY_GATES.md`](docs/QUALITY_GATES.md) |
 | 踩过的坑（43 条） | [`docs/LESSONS.md`](docs/LESSONS.md) |
@@ -23,7 +24,7 @@ pip install -q sacrebleu opencc-python-reimplemented pyyaml
 python scripts/fetch_corpus.py            # 4.6 GB 语料
 python scripts/prep.py --out data/v3 --per-pair 250000
 python -m src.train --config configs/cpu_8core.yaml --data data/v3 --out runs/v3 --dry-run
-python -m src.train --config configs/cpu_8core.yaml --data data/v3 --out runs/v3 --eval-samples 2400
+bash scripts/session.sh 7.5        # 一轮 7.5h，自动续训；平台上限 8h
 ```
 
 ## 自检
