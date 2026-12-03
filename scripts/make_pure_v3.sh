@@ -2,15 +2,15 @@
 # 打「纯净 V3」源码包：只含 v3 在用的代码、脚本、测试、文档。
 #
 #   bash scripts/make_pure_v3.sh
-#   -> dist/esp32-nmt-v3-pure.tar.gz
+#   -> dist/LNMT-30-7A-v3-pure.tar.gz
 #
 # 与 make_dist.sh 的区别：那份是审计包（带 baseline-v2 与 diff），这份是干净交付包，
 # 不含任何 v2 源码、ESP32 固件、TFLite 导出、GPU 平台脚本、预筛语料。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-STAGE="$ROOT/dist/pure/esp32-nmt-v3"
-OUT="$ROOT/dist/esp32-nmt-v3-pure.tar.gz"
+STAGE="$ROOT/dist/pure/LNMT-30-7A-v3"
+OUT="$ROOT/dist/LNMT-30-7A-v3-pure.tar.gz"
 
 rm -rf "$ROOT/dist/pure"
 mkdir -p "$STAGE"
@@ -23,17 +23,18 @@ cp src/__init__.py src/clean.py src/data.py src/dedup.py src/evaluate.py src/inf
    "$STAGE/src/"
 cp scripts/prep.py scripts/prepare_data.py scripts/hf_source.py scripts/fetch_heldout.py scripts/calibrate_sim.py \
    scripts/harvest_opus.py scripts/overfit_test.py scripts/progress.py scripts/make_pure_v3.sh \
+   scripts/fetch_corpus.py scripts/session.sh \
    "$STAGE/scripts/"
 cp tests/verify_v3.py tests/test_preflight.py tests/test_clean.py tests/audit_v3.py "$STAGE/tests/"
 cp configs/cpu_8core.yaml "$STAGE/configs/"
 
 # ---- 文档（审计三件套 + 质量闸门 + 工作约定）----
 cp docs/CHANGES_V3.md docs/DESIGN_V3.md docs/LESSONS.md docs/QUALITY_GATES.md \
-   docs/WORKING_AGREEMENT.md "$STAGE/docs/"
+   docs/WORKING_AGREEMENT.md docs/START_HERE.md docs/BACKUP.md docs/CORPUS_SHORTLIST.md "$STAGE/docs/"
 
 # ---- 根文件 ----
-cp README_V3.md run_v3.sh requirements.txt "$STAGE/"
-chmod +x "$STAGE/run_v3.sh" "$STAGE/scripts/make_pure_v3.sh"
+cp README_V3.md README.md run_v3.sh requirements.txt "$STAGE/"
+chmod +x "$STAGE/run_v3.sh" "$STAGE/scripts/make_pure_v3.sh" "$STAGE/scripts/session.sh"
 
 cat > "$STAGE/data/ship/README.md" <<'EOF'
 # 预筛语料放置处
@@ -82,5 +83,5 @@ echo "[ok] 21 个模块全部可导入"
 find "$STAGE" -name "__pycache__" -prune -exec rm -rf {} + 2>/dev/null || true
 find "$STAGE" -name "*.pyc" -delete 2>/dev/null || true
 
-tar czf "$OUT" -C "$ROOT/dist/pure" esp32-nmt-v3
+tar czf "$OUT" -C "$ROOT/dist/pure" LNMT-30-7A-v3
 echo "[done] $OUT  $(du -h "$OUT" | cut -f1)  文件 $(find "$STAGE" -type f | wc -l) 个"

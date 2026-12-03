@@ -1,4 +1,4 @@
-# esp32-nmt v3 · 12 方向中文枢轴多语 NMT
+# LNMT-30-7A · V3 · 12 方向中文枢轴多语 NMT
 
 从零自研的 encoder-decoder 神经机器翻译，**纯 CPU 训练**，覆盖中文枢轴 12 个方向：
 `zh↔en / ru / ko / vi / ja / de`。

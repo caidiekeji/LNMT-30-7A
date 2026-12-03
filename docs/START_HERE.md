@@ -20,8 +20,8 @@ df -h /mnt/workspace && free -g | head -2 && nproc
 
 ```bash
 cd /mnt/workspace && rm -rf nmt_v3 && \
-git clone https://<TOKEN>@github.com/caidiekeji/esp32-nmt.git nmt_v3 && \
-cd nmt_v3 && git remote set-url origin https://github.com/caidiekeji/esp32-nmt.git && \
+git clone https://<TOKEN>@github.com/caidiekeji/LNMT-30-7A.git nmt_v3 && \
+cd nmt_v3 && git remote set-url origin https://github.com/caidiekeji/LNMT-30-7A.git && \
 git log --oneline -3
 ```
 

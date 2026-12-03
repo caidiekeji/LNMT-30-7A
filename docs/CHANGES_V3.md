@@ -11,7 +11,7 @@
 ## 一、5 分钟复核
 
 ```bash
-tar xzf esp32-nmt-v3-src.tar.gz && cd esp32-nmt-v3
+tar xzf LNMT-30-7A-v3-src.tar.gz && cd LNMT-30-7A-v3
 pip install torch pyyaml numpy        # 无需 GPU、无需联网
 python tests/verify_v3.py             # 7 组 20 项自检，末尾打印 PASS/FAIL
 ```
@@ -351,7 +351,7 @@ chrF 词序全乱也能给 60 分。评测现在同时输出 **chrF2 与 chrF++�
 混了 v2 源码、ESP32 固件、TFLite 导出、GPU 平台脚本。现在单独产出：
 
 ```
-dist/esp32-nmt-v3-pure.tar.gz   100 KB / 33 个文件
+dist/LNMT-30-7A-v3-pure.tar.gz   100 KB / 33 个文件
   src/          12 个模块（不含 export_onnx 等部署代码）
   scripts/      prep.py（原 prep_v2.py 改名）、hf_source、fetch_heldout、
                 calibrate_sim、harvest_opus、overfit_test、progress、make_pure_v3
