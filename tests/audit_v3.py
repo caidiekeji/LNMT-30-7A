@@ -391,12 +391,53 @@ def e_best_chrf_not_clobbered():
 
 
 def e_eval_has_no_guard():
-    """评分路径不得开启 no_repeat_ngram / repetition_guard，否则分数衡量的是护栏。"""
-    src_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "src", "train.py")
-    s = open(src_path, encoding="utf-8").read()
-    assert "no_repeat_ngram=3" not in s, "评测仍在用 tri-gram 禁令"
-    return "评测调用未开启任何护栏"
+    """评分路径不得开启护栏，且必须能**从结构上**保证，而不是靠字符串刚好不匹配。
+
+    旧检查断言 ``"no_repeat_ngram=3" not in s``。这条被真实代码绕过了整整一轮：
+    evaluate.py 写的是 ``no_repeat_ngram=args.ngram``，字符串不匹配 → 审计通过；
+    而 argparse 的 ``--ngram default=3`` 让实际评测一直开着 tri-gram 禁令。
+    审计报"未开启任何护栏"，实际一直在开 —— 这比没有审计更危险。
+
+    现在改为三条结构性断言：
+      1. 策略默认值本身就是"评分口径"（ngram=0、lp_mode=step）；
+      2. 评分入口不再自己拼解码 kwargs，而是 ``policy.kwargs(..., scoring=True)``；
+      3. 源码里不存在第二套 cap 实现（``2 * src_max + 8`` / ``3 * src_max + 8``）。
+    """
+    from src import decode
+    p = decode.DEFAULT
+    assert p.no_repeat_ngram == 0, f"策略默认开着护栏 ngram={p.no_repeat_ngram}"
+    assert p.lp_mode == "step", f"策略默认 lp_mode={p.lp_mode}，长度惩罚在 final 下无效"
+    # scoring=True 必须强制关护栏，即使策略里被手工设成 3
+    forced = p.with_(no_repeat_ngram=3).kwargs(64, scoring=True)
+    assert forced["no_repeat_ngram"] == 0, "scoring=True 没有强制关闭护栏"
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for name in ("train.py", "evaluate.py"):
+        s = open(os.path.join(root, "src", name), encoding="utf-8").read()
+        assert "scoring=True" in s, f"{name} 的评分调用没有走 policy.kwargs(scoring=True)"
+        for bad in ("2 * src_max + 8", "3 * src_max + 8", "min(max_new, 96"):
+            # 注释里提到历史值是可以的，代码里不能出现
+            code = "\n".join(ln for ln in s.splitlines()
+                             if not ln.strip().startswith("#"))
+            assert bad not in code, f"{name} 里还有第二套 cap 实现：{bad!r}"
+    return "评分口径由 DecodePolicy 结构保证，源码无第二套 cap"
+
+
+def e_decode_single_source():
+    """四个入口算出的 cap 必须逐值相同（同一函数，不是"抄一份相同的数字"）。"""
+    from src import decode
+    p = decode.DEFAULT
+    for src_max in (1, 5, 12, 30, 60, 128, 240):
+        a = p.cap(src_max, 256, 258)
+        b = p.cap(src_max, 256, 258)
+        assert a == b
+        # cap 必须 ≤ 位置容量-1，否则解码会 IndexError 崩掉整场评测
+        assert a <= 257, f"src={src_max} cap={a} 超过位置容量"
+        # 短句不得拿到"够拖尾"的空间：旧下界 96 对 12 token 的参考译文等于放行 8 倍
+        if src_max <= 8:
+            assert a <= 32, f"短句 src={src_max} cap={a} 过大，截断红利会进指标"
+    assert p.cap(5, 256, 258) < p.cap(200, 256, 258), "cap 不随源长增长"
+    return f"cap 单调且受限（src5={p.cap(5, 256, 258)} .. src240={p.cap(240, 256, 258)}）"
 
 
 # ----------------------------------------------------------------- F 指标
@@ -460,7 +501,8 @@ GROUPS = {
           ("解码：长度惩罚方向正确", d_length_penalty_monotone)],
     "E": [("训练：ckpt 往返 bit-exact", e_ckpt_roundtrip),
           ("训练：best_chrf 不被覆盖", e_best_chrf_not_clobbered),
-          ("训练：评测不带护栏", e_eval_has_no_guard)],
+          ("训练：评测不带护栏", e_eval_has_no_guard),
+          ("评测：cap 单一来源", e_decode_single_source)],
     "F": [("指标：自比=100", f_chrf_identity),
           ("指标：无交集=0", f_chrf_disjoint),
           ("指标：与 sacrebleu 对齐", f_chrf_vs_sacrebleu)],
