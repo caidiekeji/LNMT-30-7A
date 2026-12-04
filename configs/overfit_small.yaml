@@ -19,7 +19,10 @@ train:
   batch_tokens: 8192
   strata: 16
   epochs: 1
-  eval_every: 10**9
-  save_every: 10**9
+  # 必须写成普通整数。YAML 不解析 Python 表达式，`10**9` 会被读成字符串 "10**9"，
+  # 到 `step % eval_every` 才炸成 TypeError —— 而且是在第一个 step。
+  # 10 亿表示"永不触发"：过拟合测试只有 250 步，不需要中途评测和存盘。
+  eval_every: 1000000000
+  save_every: 1000000000
   label_smoothing: 0.0
   clip_grad: 1.0
