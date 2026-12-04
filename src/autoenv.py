@@ -118,7 +118,13 @@ def _gpu_policy(batch_tokens: int, strata: int, batch_auto: bool) -> Policy:
 
 def plan(batch_tokens: int, strata: int, batch_auto: bool = True,
          force_device: str | None = None) -> Policy:
-    """算出自适应策略。force_device 仅供评测/推理指定，训练不要传。"""
+    """算出自适应策略。force_device 仅供评测/推理指定，训练不要传。
+
+    NM_FORCE_CPU=1 时强制走 CPU 分支：Preflight 用它在 GPU 机器上重复 CPU 结果，
+    以及显存不足时给训练留一条确定能跑通的退路（不再只能改代码）。
+    """
+    if os.environ.get("NM_FORCE_CPU") == "1":
+        force_device = "cpu"
     if force_device == "cpu":
         return _cpu_policy(batch_tokens, strata)
     if force_device and force_device.startswith("cuda"):
