@@ -249,36 +249,10 @@ def collect(pair_a: str, pair_b: str, want: int, raw_dir: str, deduper: "Deduper
     sources = set()
     clean_drop = 0
 
-    # 0) 人工对齐语料优先，走 OPUS 拉（cap 限制读取行数，避免整包进内存）
-    manual = [c for c in (corpora or CORPORA) if c in MANUAL_ALIGNED]
-    if prefer_manual and manual:
-        for corpus in manual:
-            A, B = fetch_pair(corpus, pair_a, pair_b, raw_dir, cap=want * over * 8)
-            if not A:
-                print(f"  [{pair_a}-{pair_b}] {corpus}: 不可用", flush=True)
-                continue
-            kept = 0
-            for s_, t_ in zip(A, B):
-                cl = clean_pair(s_, t_)
-                if cl is None:
-                    clean_drop += 1
-                    continue
-                s_, t_ = cl
-                if not gate(s_, t_, pair_b):
-                    continue
-                if not deduper.keep(s_, t_):
-                    continue
-                out.append((s_, t_))
-                kept += 1
-                if len(out) >= want * over:
-                    break
-            print(f"  [{pair_a}-{pair_b}] {corpus}(人工): 收 {kept}", flush=True)
-            if kept:
-                sources.add(corpus)
-            if len(out) >= want * over:
-                return out, sources
-
-    # 0) 本机预筛好的 tsv（zh-de / zh-ru 这类境内拿不到快源的，由国际带宽好的机器下好并过闸门）
+    # 0) **本机预筛成品最优先：有成品就完全不联网。**
+    # 离线包（源码 + data/ship/*.tsv）靠这一条做到"解压即可训练"：
+    # 在访问不了 OPUS / hf-mirror 的机器上，prep 直接读本地 tsv，
+    # 既不会因为 429 拿到空数据，也不会因为慢链路卡几小时。
     if LOCAL_DIR:
         for name in (f"{pair_a}-{pair_b}.tsv", f"{pair_b}-{pair_a}.tsv"):
             path = os.path.join(LOCAL_DIR, name)
@@ -310,6 +284,37 @@ def collect(pair_a: str, pair_b: str, want: int, raw_dir: str, deduper: "Deduper
                 sources.add("local-prescreened")
             if len(out) >= want * over:
                 return out, sources
+
+    # 1) 人工对齐语料，走 OPUS 拉（cap 限制读取行数，避免整包进内存）
+    manual = [c for c in (corpora or CORPORA) if c in MANUAL_ALIGNED]
+    if prefer_manual and manual:
+        for corpus in manual:
+            A, B = fetch_pair(corpus, pair_a, pair_b, raw_dir, cap=want * over * 8)
+            if not A:
+                print(f"  [{pair_a}-{pair_b}] {corpus}: 不可用", flush=True)
+                continue
+            kept = 0
+            for s_, t_ in zip(A, B):
+                cl = clean_pair(s_, t_)
+                if cl is None:
+                    clean_drop += 1
+                    continue
+                s_, t_ = cl
+                if not gate(s_, t_, pair_b):
+                    continue
+                if not deduper.keep(s_, t_):
+                    continue
+                out.append((s_, t_))
+                kept += 1
+                if len(out) >= want * over:
+                    break
+            print(f"  [{pair_a}-{pair_b}] {corpus}(人工): 收 {kept}", flush=True)
+            if kept:
+                sources.add(corpus)
+            if len(out) >= want * over:
+                return out, sources
+
+    # 2) 本机预筛包（旧的第二顺位，现已前移到 0；这里保留空块以说明迁移）
 
     if hf_source.has_source(pair_a, pair_b):
         try:
@@ -537,8 +542,13 @@ def main():
           f"{args.bpe_chars_per_lang/1e6:.1f}M，仅 train）", flush=True)
     import time as _t
     _t0 = _t.time()
+    # max_words=10 万，不是 80 万。train_bpe 是纯 Python 实现：它给每个 pair 维护
+    # ``where: Dict[pair, set[int]]`` 反向索引，内存和"唯一片段数"近似线性。
+    # 实测 36 万片段时峰值 3.67 GB，在 4 GB 的机器上直接被 OOM 杀掉（3 次复现）。
+    # 10 万高频片段已经覆盖绝大部分正文，32768 merges 学出来的子词质量差别很小，
+    # 换来的是内存降到 1 GB 以内、且在任何 4 GB 机器上都能跑完。
     tok = train_bpe([bpe_corpus], args.vocab_size, os.path.join(args.out, "tokenizer"),
-                    max_lines=None, max_words=800_000)
+                    max_lines=None, max_words=100_000)
     print(f"[bpe] 耗时 {(_t.time()-_t0)/60:.1f} 分钟", flush=True)
     print(f"[bpe] vocab={args.vocab_size}", flush=True)
 

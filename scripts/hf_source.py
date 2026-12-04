@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import csv
 import io
+import os
+import tempfile
 import zipfile
 
 HF = "https://hf-mirror.com/datasets/{repo}/resolve/main/{path}"
@@ -75,26 +77,77 @@ def _url(src):
     return HF.format(repo=src["repo"], path=src["path"])
 
 
-def _open_stream(url, timeout=60):
+def _open_stream(url, timeout=60, retries=5):
+    """打开镜像流，遇到限流/临时故障退避重试。
+
+    hf-mirror 对连续请求会回 429。原先这里直接 urlopen，一次 429 就把整个方向
+    判为"HF 镜像失败"然后回退 OPUS——zh-ko 因此拿到 0 对数据、zh-vi 只剩 ALT 的
+    1.1 万对。429 是"等一会儿再来"，不是"没有这个语料"。
+    """
+    import time
+    import urllib.error
     import urllib.request
-    req = urllib.request.Request(url, headers={"User-Agent": "curl/8"})
-    return urllib.request.urlopen(req, timeout=timeout)
+
+    last = None
+    for i in range(retries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "curl/8"})
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code in (429, 500, 502, 503, 504):
+                wait = min(90, 8 * (2 ** i))       # 8,16,32,64,90
+                print(f"  [hf] HTTP {e.code}（限流/临时故障），{wait}s 后重试 "
+                      f"{i+1}/{retries}", flush=True)
+                time.sleep(wait)
+                continue
+            raise
+        except Exception as e:  # noqa: BLE001  连接重置/超时同样值得重试
+            last = e
+            wait = min(60, 5 * (2 ** i))
+            print(f"  [hf] {type(e).__name__}，{wait}s 后重试 {i+1}/{retries}", flush=True)
+            time.sleep(wait)
+    raise last if last else RuntimeError("open_stream 失败")
 
 
 def _iter_parquet(src, cap):
-    """流式读 parquet：按 row group 解，读到 cap 就停（不落盘，省 137MB-330MB 盘）。"""
+    """按 row group 流式读 parquet，**内存占用与文件大小无关**。
+
+    原先这里是 ``buf = io.BytesIO(resp.read())``：整包读进内存。
+    CCMatrix-ja 的 328 MB 包在 arrow 里展开后峰值接近 2 GB，在只有 3 GB 内存的
+    机器上直接 OOM（魔搭 32 GB 看不出来，但数据生产不该假设有 32 GB）。
+    现在先落盘（磁盘比内存便宜得多），再用 ParquetFile 逐 row group 解，
+    内存只和一个 row group 成正比。
+    """
     import pyarrow.parquet as pq
     url = _url(src)
-    print(f"  [hf] {url}", flush=True)
-    resp = _open_stream(url)
-    buf = io.BytesIO(resp.read())
-    f = pq.ParquetFile(buf)
+    cache = os.path.join(tempfile.gettempdir(), "hf_corpus_cache")
+    os.makedirs(cache, exist_ok=True)
+    fname = f"{src['repo'].replace('/', '_')}__{os.path.basename(src['path'])}"
+    path = os.path.join(cache, fname)
+    if not (os.path.exists(path) and os.path.getsize(path) > 0):
+        print(f"  [hf] 下载 {url}", flush=True)
+        tmp = path + ".part"
+        resp = _open_stream(url, timeout=120)
+        with open(tmp, "wb") as out:
+            while True:
+                chunk = resp.read(1 << 20)      # 1 MB 一块，边下边写
+                if not chunk:
+                    break
+                out.write(chunk)
+        os.replace(tmp, path)
+    else:
+        print(f"  [hf] 复用缓存 {fname}", flush=True)
+
+    f = pq.ParquetFile(path)
     # 兼容两种常见结构：struct 列 translation{xx,yy} 或扁平列
-    names = [n for n in f.schema_arrow.names]
+    names = list(f.schema_arrow.names)
     a_key, b_key = src["cols"]
+    # 只读要用的两列（列式存储下能省一大截 IO 和解码内存）
+    cols = [a_key, b_key] if all(c in names for c in (a_key, b_key)) else names
     n = 0
     for rg in range(f.num_row_groups):
-        tbl = f.read_row_group(rg, columns=names)
+        tbl = f.read_row_group(rg, columns=cols)
         for row in tbl.to_pylist():
             if a_key in row and b_key in row:
                 a, b = row[a_key], row[b_key]

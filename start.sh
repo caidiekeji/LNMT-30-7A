@@ -59,7 +59,11 @@ fi
 
 # ---------- 2 语料 ----------
 b "2/5 预筛语料（zh-de / zh-ru）"
-if ! bash scripts/fetch_ship.sh; then
+if [ -f data/v3/meta.json ]; then
+  # 数据已经打包在本地，这一步完全用不上。跳过 = 整条链路零联网，
+  # 在访问不了 OPUS / GitHub 的机器上也能直接开训。
+  echo "   data/v3 已就绪，预筛包用不上，跳过（本步不联网）"
+elif ! bash scripts/fetch_ship.sh; then
   warn "预筛语料没拿到。prep 会回退直连 OPUS 现拉 zh-de/zh-ru —— 明显更慢，但能跑"
   warn "想先修好再跑：bash scripts/fetch_ship.sh"
 fi
