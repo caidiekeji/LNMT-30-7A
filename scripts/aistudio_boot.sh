@@ -123,6 +123,37 @@ else
       --data data/v3 --steps 250 || die "闸门没过，别开训，把日志发我"
 fi
 
+# ---------- 4.5 真实 batch 冒烟 ----------
+# 上面那道闸门只用 8 条样本，autoenv 算出来的 92K token batch 根本喂不满，
+# 显存压力和真实训练不是一个量级 —— 闸门过了不等于真跑不 OOM。
+# 这一步按正式配置真跑 60 步：显存、NaN、速度、loss 在不在降，一分钟内全暴露，
+# 而不是四小时后回来发现崩在第一个 step。
+say "4.5/5 真实 batch 冒烟（60 步，约 1 分钟）"
+rm -rf runs/smoke
+python -m src.train --config configs/cpu_8core.yaml --data data/v3 \
+    --out runs/smoke --max-steps 60 > /tmp/smoke.log 2>&1
+RC_S=$?
+grep -E "^\[auto\]|^\[plan\]|^\{" /tmp/smoke.log | tail -6
+if [ "$RC_S" -ne 0 ]; then
+  if grep -qi "out of memory" /tmp/smoke.log; then
+    info "显存不够，把 batch 上限压到 8192 再试一次（放大后约 51K token）"
+    sed -i 's/^\([[:space:]]*\)batch_tokens: 16384/\1batch_tokens: 8192/' configs/cpu_8core.yaml
+    rm -rf runs/smoke
+    python -m src.train --config configs/cpu_8core.yaml --data data/v3 \
+        --out runs/smoke --max-steps 60 > /tmp/smoke.log 2>&1
+    RC_S=$?
+    grep -E "^\[auto\]|^\{" /tmp/smoke.log | tail -4
+  fi
+  if [ "$RC_S" -ne 0 ]; then
+    tail -20 /tmp/smoke.log
+    die "冒烟没过。把上面这段发我，别开正式训练 —— 现在停下只损失几分钟"
+  fi
+fi
+TOKS=$(grep -o "'tok/s': [0-9]*" /tmp/smoke.log | tail -1 | grep -o "[0-9]*$")
+BATCH=$(grep -o "batch_tokens=[0-9]*" /tmp/smoke.log | head -1 | grep -o "[0-9]*$")
+rm -rf runs/smoke
+info "冒烟通过：batch ${BATCH:-?} token，实测 ${TOKS:-?} tok/s"
+
 # ---------- 5 训练 ----------
 say "5/5 训练"
 USED=$(elapsed)
