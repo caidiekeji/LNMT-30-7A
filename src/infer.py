@@ -5,21 +5,17 @@ before exporting; also the reference used to compare against the device output).
         --src-lang en --tgt-lang zh --text "the cat is on the table"
     echo "hello" | python -m src.infer --ckpt ... --tgt-lang ru
 
-四道入口保护（都会在 stderr 明确说出来，不静默）：
+三道入口保护（都会在 stderr 明确说出来，不静默）：
 
 1. **源超长自动截断**。编码器位置编码只有 ``max_len+2`` 个槽，超了 ``encode()`` 会
    ``ValueError`` 把整批推理打断。之前实测 640 字符（601 子词）直接抛异常退出。
-   这里按 ``--max-src``（默认与训练 ``max_len`` 对齐）截断，并**保留末尾
+   这里按 ``--max-src``（默认 160，与训练 ``max_src_len`` 对齐）截断，并**保留末尾
    ``<eos>``**（训练数据里源序列末尾有 ``<eos>``，推理必须一致，否则编码器看到的
    分布与训练不同）。
 2. **空输入不进模型**。空串/纯空白按空译文返回并标注 ``skipped``：喂进去只会得到
    一段与输入无关的噪声，看起来像"模型坏了"。
 3. **``--text ""`` 不再挂起**。旧写法 ``if args.text`` 把空串当成"未提供"，转去读
    stdin，于是命令行调用直接卡住等输入。
-4. **解码参数走 ``src/decode.py``**。以前这里自带一套 ``--max-new 256`` +
-   ``--lp 0.6 final`` + ``--ngram 3``，与 ``evaluate.py`` 的 cap 规则、
-   ``train.evaluate`` 的 96 封顶三者互不相同 —— 同一权重能给出三个分数。
-   现在默认从 checkpoint 的 ``decode_policy`` 读，命令行只作显式覆盖。
 """
 
 from __future__ import annotations

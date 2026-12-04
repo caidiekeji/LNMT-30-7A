@@ -14,13 +14,6 @@
   防跑飞的护栏，不是翻译质量的一部分：tri-gram 禁令会删掉正常译文里的重复虚词，
   重复守卫会把合法的「非常感谢非常感谢」截断。评分与验收必须走默认（关闭），
   只有 debug 未收敛 checkpoint 时才显式打开。
-
-长度惩罚的两种口径（重要）：
-* ``lp_mode="final"``：只在循环结束后除一次长度。同一句的 beam 通常在同一位置
-  一起吐 ``<eos>``，长度相同 → 归一化因子是常数 → 排序不变。实测
-  lp 0.4/0.6/0.8/1.0/1.3 五档输出逐字相同，等于参数没生效。
-* ``lp_mode="step"``：每步 topk 前就用当步长度归一化，短假设才可能胜出。
-  这是默认口径（``src/decode.py`` 的 ``DecodePolicy``），final 只为复现历史数字保留。
 """
 
 from __future__ import annotations
@@ -155,6 +148,7 @@ def beam_search(model, src, src_mask, tgt_lang, beam: int = 4,
     finished = torch.zeros(bsz * beam, dtype=torch.bool, device=src.device)
     caches = None
     last = ys[:, -1]
+    hit = False
 
     for step in range(max_new_tokens):
         # 位置 = 当前输入 token 在序列里的下标：第 0 步输入的是 <tgt_lang>，它在位置 0。

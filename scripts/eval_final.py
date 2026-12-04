@@ -6,7 +6,7 @@
   - 每个方向打印样例，肉眼可验
 
 用法：
-  python scripts/eval_final.py --data data/v2 --ckpt runs/y66_v2/last.pt \\
+  python scripts/eval_final.py --data data/v2 --ckpt runs/y66_v2/last.pt \
       --config configs/cpu_8core.yaml --samples 24 --out runs/y66_v2/eval_final.json
 """
 from __future__ import annotations

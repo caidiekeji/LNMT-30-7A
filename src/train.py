@@ -8,11 +8,11 @@
   python -m src.train --config configs/cpu_8core.yaml --data data/v3 --out runs/v3
 
   # 2. resume after an interruption (fully resumable: model + optim + step + data cursor)
-  python -m src.train --config configs/cpu_8core.yaml --data data/v3 --out runs/v3 \\
+  python -m src.train --config configs/cpu_8core.yaml --data data/v3 --out runs/v3 \
       --resume runs/tiny_v1/last.pt
 
   # 3. continuous training round: new data, keep weights, lower LR
-  python -m src.train --config configs/cpu_8core.yaml --data data/v4 --out runs/v4 \\
+  python -m src.train --config configs/cpu_8core.yaml --data data/v4 --out runs/v4 \
       --init-from runs/tiny_v1/best.pt --lr 3e-4 --epochs 2
 """
 

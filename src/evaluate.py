@@ -10,15 +10,6 @@ v3.1 修正（针对对抗审查 P0-7 / P1-6）：
     而长句正是分词窗口 / 截断 / 束搜索最容易崩的地方，抽不到就等于没测。
   * 输出**长度分布**和 **macro 的 bootstrap 95% CI**。n=10/方向时 CI 半宽约 4.5 分，
     n=50/方向约 2 分 —— 不知道 CI 就无法判断「这版比上版涨了 1 分」是不是噪声。
-
-v3.3 修正（评测口径统一）：
-  * cap / beam / lp / lp_mode / ngram 全部由 ``src/decode.py`` 的 ``DecodePolicy``
-    提供，本文件不再自己算 ``max(96, 3*src+8)``。旧实现与 ``train.evaluate`` 的
-    ``min(256, 96, 2*src+8)`` 是两套尺子：best.pt 按 96 选、对外报 256。
-  * 评分路径强制关闭护栏（``scoring=True``）：旧版 ``--ngram default=3`` 让每条分数
-    都是 tri-gram 禁令改写后的输出，而审计只查字符串所以没发现。
-  * 内存预算不再写死 ``32*96``：cap 放大到 256 后同样的预算放进 8 句×256，
-    实测被 OOM killer 杀掉（rc=137）。改为按可用内存与 beam×cap 实际成本自适应。
 """
 
 from __future__ import annotations
@@ -32,8 +23,8 @@ from collections import defaultdict
 import numpy as np
 import torch
 
-from . import decode
 from .data import PackedParallel, collate
+from . import decode
 from .metrics import chrf, corpus_chrf
 from .model import ModelConfig, Translator
 from .search import beam_search
@@ -207,6 +198,8 @@ def main():
         base_bs = _bs
         # 内存预算：**批大小 × beam × 生成长度** 决定 beam 的 KV 拷贝峰值，
         # 而 cap 现在由 DecodePolicy 按源长给（最长到 256），所以预算必须跟着 cap 走。
+        # 系数 5 覆盖重排时的双份缓存、交叉注意力 KV、logits 与分配器碎片；
+        # 实测 2 核 3GB 上 batch 8 × cap 256 会被杀、batch 2 稳定，与这个估计一致。
         kv_tok = _kv_bytes_per_token(model)
         budget_bytes = int(_mem_limit_bytes() * 0.35)
         pos_cap = int(getattr(model.pos_emb, "num_embeddings", cfg.max_len + 2))
@@ -218,7 +211,7 @@ def main():
         def _fit_bs(est_cap: int) -> int:
             # 系数 40 是**实测标定**，不是拍的：
             #   单条序列单 token 的 KV 只有 dec_layers×2×d_model×4 ≈ 12KB，
-            #   但 decode_step 每层 torch.cat([k, k_new]) 会再复制一份完整缓存，
+            #   但 decode_step 每层 `torch.cat([k, k_new])` 会再复制一份完整缓存，
             #   _reorder_beams 的 index_select 又是第三份，同一时刻实际驻留 3~4 份；
             #   再加上交叉注意力 KV、beam 展开（×beam）与 glibc arena 在 256 步里
             #   只涨不还的碎片 —— 3GB 容器上 batch 8 × cap 256 实测 rc=137，
@@ -241,10 +234,11 @@ def main():
             b += len(items)
             batch = collate(items)
             start = batch.tgt_lang.to(args.device) + LANG_OFFSET
-            # 生成长度上限：由 DecodePolicy 按源句长度给，不再写死 96。
+            # 生成长度上限：**默认按源句长度宽放**（3×源长+8），而不是写死 96。
             # 写死 96 的后果实测过：chrF 84.57 里有相当一部分是"把拖尾巴切掉"换来的，
             # 同一 checkpoint 放开到 256 立刻掉到 64.03。指标必须反映模型自己停在哪里，
-            # 所以这里同时把 eos 命中率/平均输出长度/截断率一起报出来。
+            # 所以这里同时把 eos 命中率/平均输出长度/截断率一起报出来，
+            # 让"高分是因为模型会停"还是"因为被截断"一眼可分。
             src_max = int(batch.src_mask.sum(1).max())
             cap = _cap_for(src_max)
             out = beam_search(model, batch.src.to(args.device), batch.src_mask.to(args.device),
