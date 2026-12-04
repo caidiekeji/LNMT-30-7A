@@ -19,6 +19,46 @@ info() { printf "   %s\n" "$*"; }
 die() { printf "\n\033[1m[fail]\033[0m %s\n\n" "$*"; exit 1; }
 elapsed() { echo $(( ($(date +%s) - T0) / 60 )); }
 
+# 分片并发下载。单连接实测只有 50KB/s，194MB 要 68 分钟，4 小时窗口扛不住；
+# CDN 支持 Range（返回 206），8 路并行能到 400KB/s 上下。8 路而不是 16 路，
+# 是为了避开有的 CDN 对单 IP 并发限流，且 0–7 是单字符，cat 排序不会乱。
+dl() {
+  local url=$1 out=$2 n=8
+  local code
+  code=$(curl -s -o /dev/null -w '%{http_code}' -r 0-1023 -m 20 "$url" 2>/dev/null)
+  if [ "$code" != "206" ]; then
+    info "CDN 不支持分片，单线程下载"
+    curl -fL --retry 3 --retry-delay 2 -o "$out" "$url"
+    return $?
+  fi
+  local size
+  size=$(curl -sI -m 20 "$url" | tr -d '\r' | awk 'tolower($1)=="content-length:"{print $2; exit}')
+  if [ -z "${size:-}" ]; then
+    curl -fL --retry 3 --retry-delay 2 -o "$out" "$url"
+    return $?
+  fi
+  local chunk=$(( (size + n - 1) / n ))
+  local pids=() i s e
+  for i in $(seq 0 $((n-1))); do
+    s=$(( i * chunk )); e=$(( s + chunk - 1 ))
+    [ "$e" -ge "$size" ] && e=$(( size - 1 ))
+    curl -fs -r "$s-$e" -m 2400 -o "$out.part.$i" "$url" &
+    pids+=($!)
+  done
+  local fail=0
+  for i in "${pids[@]}"; do wait "$i" || fail=1; done
+  if [ "$fail" -ne 0 ]; then
+    info "有分片失败，回退单线程"
+    rm -f "$out".part.*
+    curl -fL --retry 3 --retry-delay 2 -o "$out" "$url"
+    return $?
+  fi
+  cat "$out".part.0 "$out".part.1 "$out".part.2 "$out".part.3 \
+      "$out".part.4 "$out".part.5 "$out".part.6 "$out".part.7 > "$out"
+  rm -f "$out".part.*
+  return 0
+}
+
 mkdir -p "$WORK" || die "建不了 $WORK"
 cd "$WORK" || die "进不了 $WORK"
 
@@ -43,8 +83,11 @@ PY
 # ---------- 2 代码包 ----------
 say "2/5 取代码包"
 if [ ! -f "$WORK/v3.tar.gz" ]; then
-  info "下载约 194MB"
-  curl -fL --retry 3 --retry-delay 2 -o "$WORK/v3.tar.gz" "$PKG_URL" || die "下载失败，重跑本脚本会续上"
+  info "下载约 194MB（8 路并发）"
+  _t=$(date +%s)
+  dl "$PKG_URL" "$WORK/v3.tar.gz" || die "下载失败，重跑本脚本会续上"
+  _s=$(( $(date +%s) - _t ))
+  info "下载完成，用了 ${_s}s（平均 $(( 202597769 / (_s + 1) / 1024 )) KB/s）"
 fi
 echo "$PKG_SHA  $WORK/v3.tar.gz" | sha256sum -c --quiet || die "包校验不符，删掉 $WORK/v3.tar.gz 重跑"
 info "sha256 校验通过"
