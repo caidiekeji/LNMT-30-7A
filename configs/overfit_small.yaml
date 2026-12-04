@@ -25,4 +25,8 @@ train:
   eval_every: 1000000000
   save_every: 1000000000
   label_smoothing: 0.0
+  # 闸门必须和正式训练用**同一个损失函数**，否则闸门过了但正式训练用的不是这一套。
+  # warmup_ratio 与 cpu_8core 对齐（缺省值恰好也是 0.05，但显式写出来才有据可查）。
+  warmup_ratio: 0.05
+  eos_weight: 2.0
   clip_grad: 1.0

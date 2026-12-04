@@ -380,6 +380,13 @@ def main():
     # <eos> 位置额外加权：模型"不会停"的训练侧正解（详见 ce_loss 注释）。
     # 1.0 = 关（历史行为），正式训练建议 2.0~3.0。checkpoint 里会记下来，续训沿用。
     ew = float(tcfg.get("eos_weight", 1.0))
+    # 关键超参自证：**这一行是"配置说配了、实际没配"的唯一防线**。
+    # 2026-12-04 的 eos_weight 事故就赢在这行不存在 —— 跑满 4467 步，
+    # 日志里除了 valid_loss 与 valid_loss_w 逐位相同之外，没有任何痕迹可查。
+    # 新增任何影响训练的配置项，必须同时加进这里和 tests/test_config_effective.py。
+    print(f"[plan] lr={base_lr:.2e} batch={pol.batch_tokens} strata={pol.strata} "
+          f"eos_weight={ew:g} label_smoothing={ls:g} clip_grad={clip:g} "
+          f"dropout={mcfg.dropout:g} epochs={_ep}", flush=True)
     start_step, best_chrf = 0, -1.0
     start_epoch, start_batch = 0, 0
     if args.init_from:

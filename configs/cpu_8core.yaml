@@ -48,4 +48,11 @@ train:
   eval_every: 2000
   save_every: 150          # 每 150 步存一次（约 12 分钟）；平台 8 小时硬停，最多丢 12 分钟
   label_smoothing: 0.1
+  # <eos> 位置额外加权：1.0 = 关（历史默认），正式训练 2.0~3.0。
+  # 2026-12-04 事故：这一条只写在 docs/FIXES_V3.3.md（"已用 eos_weight=2.0"），
+  # 配置里从未出现过。train.py 取默认值 1.0，于是 4467 步全程跑在未加权目标上，
+  # 典型症状是 eos_rate 0.477、trunc_rate 0.523（一半以上句子撞长度上限）。
+  # 硬证据：日志里 valid_loss 与 valid_loss_w 逐位相同 —— 只有 ew=1.0 才会相等。
+  # 现在显式落配置，并由 [plan] 打印 + tests/test_config_effective.py 双重锁住。
+  eos_weight: 2.0
   clip_grad: 1.0
