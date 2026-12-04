@@ -24,15 +24,26 @@ elapsed() { echo $(( ($(date +%s) - T0) / 60 )); }
 # 是为了避开有的 CDN 对单 IP 并发限流，且 0–7 是单字符，cat 排序不会乱。
 dl() {
   local url=$1 out=$2 n=8
+  # -L 不能省：CDN 前面挂了 302，不跟随就永远看不到真正的 206，
+  # 分片判断会静默退化成单线程，白等一小时。
   local code
-  code=$(curl -s -o /dev/null -w '%{http_code}' -r 0-1023 -m 20 "$url" 2>/dev/null)
+  code=$(curl -sL -o /dev/null -w '%{http_code}' -r 0-1023 -m 20 "$url" 2>/dev/null)
   if [ "$code" != "206" ]; then
-    info "CDN 不支持分片，单线程下载"
+    info "CDN 不支持分片（探测返回 $code），单线程下载"
     curl -fL --retry 3 --retry-delay 2 -o "$out" "$url"
     return $?
   fi
   local size
-  size=$(curl -sI -m 20 "$url" | tr -d '\r' | awk 'tolower($1)=="content-length:"{print $2; exit}')
+  # 不能用 HEAD 取 Content-Length：这个 CDN 走 chunked 编码，HEAD 里根本没有
+  # content-length，取到空值就会静默退回单线程，194MB 又变成 68 分钟。
+  # 用 Range 0-0 的 Content-Range（bytes 0-0/202597769）反推总大小，最可靠。
+  size=$(curl -sL -o /dev/null -D - -r 0-0 -m 20 "$url" 2>/dev/null \
+         | tr -d '\r' | awk 'tolower($1)=="content-range:"{print $3; exit}')
+  size="${size##*/}"
+  if [ -z "${size:-}" ] || [ "$size" = "0" ]; then
+    size=$(curl -sIL -m 20 "$url" | tr -d '\r' \
+           | awk 'tolower($1)=="content-length:"{v=$2} END{print v}')
+  fi
   if [ -z "${size:-}" ]; then
     curl -fL --retry 3 --retry-delay 2 -o "$out" "$url"
     return $?
@@ -42,7 +53,7 @@ dl() {
   for i in $(seq 0 $((n-1))); do
     s=$(( i * chunk )); e=$(( s + chunk - 1 ))
     [ "$e" -ge "$size" ] && e=$(( size - 1 ))
-    curl -fs -r "$s-$e" -m 2400 -o "$out.part.$i" "$url" &
+    curl -fsL -r "$s-$e" -m 2400 -o "$out.part.$i" "$url" &
     pids+=($!)
   done
   local fail=0
