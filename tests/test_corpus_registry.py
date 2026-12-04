@@ -183,6 +183,61 @@ def r9_hf_source_identity():
     return (not bad), ("镜像源身份齐全，挖掘类均命中 MINED" if not bad else "；".join(bad[:3]))
 
 
+def r10_local_ship_never_online():
+    """本地预筛包够量时，collect 绝对不能联网。
+
+    锁的是 2026-12-04 在魔搭实机暴露的缺陷：want=80000、over=3 时收工门槛
+    是 24 万，而本地包清洗后只有 12.8 万，够不到，于是 collect 继续去
+    OPUS / hf-mirror 下载；zh-vi 那个 6.7 GB 包在 50 KB/s 链路上要 37 小时。
+
+    为什么之前没测出来：本地冒烟用的是 --per-pair 2000，门槛只有 6000，
+    12 万行的包轻松达标，log 里"零 HTTP"看起来完全正常。所以这条硬编码
+    用 80000 跑，并且故意让 has_source 返回 True —— 只要代码还想联网就抛。
+    """
+    # 去重器换成恒真替身：这条测的是"会不会联网"，不是去重质量。
+    # 真 Deduper 处理 8 万对要几分钟，而它和本缺陷无关。
+    class _AlwaysKeep:
+        def keep(self, s, t):
+            return True
+
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "zh-en.tsv")
+        with open(path, "w", encoding="utf-8") as f:
+            for i in range(150000):
+                f.write(f"这是第{i}条用于验证离线包不会联网的中文测试句子，"
+                        f"长度适中便于通过闸门检查。\t"
+                        f"This is English test sentence number {i}, "
+                        f"long enough to pass the length ratio gate.\n")
+
+        old_local = prep.LOCAL_DIR
+        prep.LOCAL_DIR = td
+        hits = []
+        orig = (prep.fetch_pair, prep.hf_source.iter_pairs, prep.hf_source.has_source)
+
+        def boom_fetch(*a, **k):
+            hits.append("fetch_pair")
+            raise AssertionError("本地包够量却仍在调 fetch_pair")
+
+        def boom_iter(*a, **k):
+            hits.append("hf.iter_pairs")
+            raise AssertionError("本地包够量却仍在调 hf_source.iter_pairs")
+
+        prep.fetch_pair = boom_fetch
+        prep.hf_source.iter_pairs = boom_iter
+        prep.hf_source.has_source = lambda a, b: True      # 故意谎报"有源"
+        try:
+            pairs, srcs = prep.collect("zh", "en", want=80000, raw_dir=td,
+                                       deduper=_AlwaysKeep(), over=3)
+        finally:
+            prep.LOCAL_DIR = old_local
+            prep.fetch_pair, prep.hf_source.iter_pairs, prep.hf_source.has_source = orig
+
+        n = len(pairs)
+        ok = (not hits) and n >= 80000 and "local-prescreened" in srcs
+        return ok, (f"收 {n} 对 / 零联网 / 来源={sorted(srcs)}" if ok
+                    else f"收了 {n} 对，联网调用={hits[:2]}，来源={sorted(srcs)}")
+
+
 def main():
     print("\n[R] 语料注册表一致性")
     check("R1 CORPORA ⊆ 有实现", r1_corpora_subset)
@@ -194,6 +249,7 @@ def main():
     check("R7 ALT 解析（剥 ID/对齐/cap）", r7_alt_parser)
     check("R8 ALT 不支持方向返回空", r8_alt_unsupported_dirs)
     check("R9 镜像源身份不丢失", r9_hf_source_identity)
+    check("R10 本地包够量时零联网", r10_local_ship_never_online)
 
     total = len(RESULTS)
     ok = sum(1 for r in RESULTS if r[0])

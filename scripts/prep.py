@@ -277,12 +277,19 @@ def collect(pair_a: str, pair_b: str, want: int, raw_dir: str, deduper: "Deduper
                         continue
                     out.append((s, t))
                     kept += 1
-                    if len(out) >= want * over:
+                    # 本地包收满 want 就够（后面还会 got[:per_pair] 截断），
+                    # 不必按 over 倍囤货，省 2/3 的读盘和去重开销。
+                    if len(out) >= want:
                         break
             print(f"  [{pair_a}-{pair_b}] 预筛包 {name}: 收 {kept}", flush=True)
             if kept:
                 sources.add("local-prescreened")
-            if len(out) >= want * over:
+                # 离线包模式：本地成品**只要非空就收工，绝不再联网**。
+                # 原门槛是 len(out) >= want*over（80000×3=24 万），那是给
+                # "在线边收边筛、怕不够"设计的；本机预筛包已经过完八道闸门，
+                # 清洗后通常 12–15 万对，永远够不到 24 万，于是继续去
+                # OPUS / hf-mirror 下载。2026-12-04 在魔搭实测：50 KB/s 链路
+                # 碰上 zh-vi 那个 6.7 GB 包，8 小时窗口直接耗光。
                 return out, sources
 
     # 1) 人工对齐语料，走 OPUS 拉（cap 限制读取行数，避免整包进内存）
