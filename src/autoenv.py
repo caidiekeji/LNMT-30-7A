@@ -62,8 +62,21 @@ class Policy:
                 f"strata={self.strata} threads={self.threads} prefetch={self.prefetch}")
 
 
+def _cpus() -> int:
+    """真正能用的核数，不是宿主机标称核数。
+
+    容器里 ``os.cpu_count()`` 返回的是宿主机的 CPU 数，而 cgroup 可能只给 4 核。
+    照着它设 OMP 线程，就是几十个线程抢 4 个核，上下文切换把训练拖慢一倍以上。
+    以调度亲和性为准；取不到（非 Linux）再退回 cpu_count。
+    """
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 4
+
+
 def _cpu_policy(batch_tokens: int, strata: int) -> Policy:
-    n = int(os.environ.get("NM_THREADS", "0") or 0) or (os.cpu_count() or 4)
+    n = int(os.environ.get("NM_THREADS", "0") or 0) or _cpus()
     torch.set_num_threads(n)
     # op 间并行会和 op 内并行抢核，单机训练固定 1 更稳；只能设一次，重复调用会抛错。
     try:
@@ -96,7 +109,8 @@ def _gpu_policy(batch_tokens: int, strata: int, batch_auto: bool) -> Policy:
     lr_scale = min(grow ** 0.5, _LR_SCALE_MAX)
 
     # 数据侧要留核：DataLoader 式的搬运是 GPU 训练的真实瓶颈，卡再快也会被喂饿。
-    total_cpu = os.cpu_count() or 8
+    # 这里同样用亲和性核数，容器里 os.cpu_count() 会把宿主机核数算进来。
+    total_cpu = _cpus()
     threads = max(1, total_cpu - 2)
     torch.set_num_threads(threads)
     try:

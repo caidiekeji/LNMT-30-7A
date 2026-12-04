@@ -65,6 +65,13 @@ fi
 
 COMMON=(--config "$CONF" --data "$DATA" --out "$OUT"
         --eval-samples 2400 --min-per-dir 200 --max-hours "$HOURS")
+# EPOCHS 覆盖配置里的 epochs。GPU 上单步比 8 核 CPU 快一个量级，配置里的 8 epoch
+# 两小时就跑完，4 小时窗口会空转一半；而 lr 是按总步数算 cosine 的，epoch 越大
+# 衰减越慢、末段 lr 越低。所以 GPU 上要按"窗口能跑完多少"给 epoch，不是照抄 CPU 的 8。
+if [ -n "${EPOCHS:-}" ]; then
+  COMMON+=(--epochs "$EPOCHS")
+  echo "[session] epochs 由环境变量覆盖为 $EPOCHS"
+fi
 LOG="$LOGDIR/session_$(date +%m%d-%H%M).log"
 echo "[session] 日志 -> $LOG"
 
