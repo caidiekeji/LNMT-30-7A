@@ -25,7 +25,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from prepare_data import fetch_pair          # noqa: E402  复用下载逻辑
+from prepare_data import fetch_pair, implemented_corpora   # noqa: E402  复用下载逻辑
 import hf_source                              # noqa: E402  国内镜像语料
 from src.dedup import Deduper                      # noqa: E402
 from src.guard import assert_no_training, check_disk, check_persistent  # noqa: E402
@@ -43,11 +43,39 @@ MAX_SUB = MAX_LEN - 8
 # 语料优先级：正式的排前面，挖掘类排最后
 # 只会去取这份清单里的语料。**已核实为不可用/有害的源直接不列进来**（见 docs/CORPUS_SHORTLIST.md）：
 #   OpenSubtitles  —— 中文侧大量机翻（"我只是做了33/33/33了"），13.7% 繁体
-#   ParaCrawl/CCMatrix(OPUS 原版) —— 未核实规模，且挖掘噪声远高于 WikiMatrix 过滤版
+#   ParaCrawl      —— 未核实规模，且挖掘噪声远高于 WikiMatrix 过滤版
 #   GuoFeng        —— 中德只有章节级对齐，官方自述含 mistranslation
 #   Tatoeba        —— 每语种对几千句，只配做测试集，进训练必然过拟合
+#   EMEA           —— **欧洲药品局 24 语，没有中文侧**。2026-12 对 8 个 OPUS 库
+#                     × 6 个方向逐 pair 探测，EMEA 命中 0 条；它是 v1 英文枢轴时代
+#                     的遗留项，留在 CORPORA 里只会让 prep 空跑一轮
+#   DGT/PHP/Wikipedia —— de-zh 均 404（欧盟/技术文档语料本就没有中文侧）
 #   moa/Chinese-Vietnamese-literature —— 是《红楼梦》类文言文，会污染现代汉语生成
-CORPORA = ["UNPC", "MultiUN", "News-Commentary", "TED2020", "EMEA", "QED", "WikiMatrix", "CCMatrix"]
+#
+# **这张表必须是 implemented_corpora() 的子集**，否则 prep 一启动就崩。
+# 2026-12 的故障：CORPORA 里有 EMEA/CCMatrix，VERSIONS 里没有 → collect()
+# 走到 EMEA 抛 KeyError → start.sh 第 3 步直接 die。而 EMEA 排在降级路径上，
+# 只有 OPUS 不通、要走"人工语料全部不可用 → 继续下一个"的机器才会踩到，
+# 本地网络好时完全测不出来。现在有两个护栏：import 时断言 + _try_pair 显式跳过。
+CORPORA = ["UNPC", "MultiUN", "News-Commentary", "ALT", "TED2020", "QED",
+           "WikiMatrix", "CCMatrix"]
+#
+# ALT 必须在这张表里才有意义：collect() 只遍历 (corpora or CORPORA)，一个语料
+# 光写进 MANUAL_ALIGNED、不在 CORPORA 里，就永远不会被调用（本轮真踩到了）。
+# ALT 只覆盖 en/zh/ja/vi，对 zh-ru/zh-ko/zh-de 是零开销的空操作
+# （语言检查在下载之前就返回空），所以放在这里对其它方向没有代价。
+#
+# CCMatrix 为什么必须留（它是唯一一个"看着像挖掘垃圾、实际不可替代"的源）：
+# 实测 8 个 OPUS 库对 6 个方向的覆盖，zh-ko / zh-vi / zh-ja / zh-de 四个方向
+# 里 CCMatrix 是仅有的同时覆盖者：
+#   zh-en  UNPC MultiUN NC TED2020(x2) QED WikiMatrix CCMatrix   8 条
+#   zh-ru  UNPC MultiUN NC TED2020 QED WikiMatrix CCMatrix        7 条
+#   zh-ko  TED2020 QED WikiMatrix CCMatrix                        4 条
+#   zh-vi  TED2020 QED WikiMatrix CCMatrix                        4 条
+#   zh-ja  NC TED2020 QED WikiMatrix CCMatrix                     5 条
+#   zh-de  MultiUN NC TED2020 QED WikiMatrix CCMatrix             6 条
+# 去掉它，zh-ko/zh-vi 就只剩 TED2020+QED+WikiMatrix 三个小库（加起来不到 10 万对）。
+# 它的挖掘噪声由 sim_mode=auto + sim_thresh_map 兜（只在 MINED 上跑 LaBSE）。
 
 # 中德专供：OPUS 上 de-zh 全部可得的 moses 包（实测体积，2026-12）
 #   CCMatrix        1300.1 MB  约 1500 万句  ← 唯一的海量源，挖掘噪声，必须过 sim+LaBSE
@@ -73,9 +101,32 @@ CORPORA = ["UNPC", "MultiUN", "News-Commentary", "TED2020", "EMEA", "QED", "Wiki
 # 对前者做 sim 是纯误杀 —— 公文术语密集，字符 n-gram 相似度天然偏低，LaBSE 也会把
 # "本报告所述" 和 "described in the present report" 判成低相似。实测 UNPC 抽样的
 # 长度比"异常"30% 全部是正确翻译，就是这个道理。
+#
+# **这里只放真正有下载实现的语料。** 2026-12 之前这里写了 RuZhCorp / WCC-JCN，
+# 但两者都没有实现：RuZhCorp 要 ruscorpora.ru 注册后人工下载，WCC-JC 全量要发邮件申请
+# （GitHub 上只放 20 万 demo），WCC-JCL 是网易云歌词（口语/文学体裁，与书面定位冲突）。
+# 声明了却拿不到 = 运行到就 KeyError；已移除，改为在 docs/CORPUS_SHORTLIST.md 记录
+# "知道它存在、评估过、决定不用 + 为什么不用"。
+# ALT 是真的实现了（NICT 直链 zip，2 万对，见 prepare_data._fetch_alt）。
 MANUAL_ALIGNED = {"UNPC", "MultiUN", "News-Commentary", "TED2020", "Tatoeba",
-                  "EMEA", "QED", "GlobalVoices", "XLEnt", "ALT", "RuZhCorp", "WCC-JCN"}
-MINED = {"WikiMatrix", "OpenSubtitles", "ParaCrawl", "CCMatrix", "CCAligned"}
+                  "QED", "GlobalVoices", "XLEnt", "ALT"}
+MINED = {"WikiMatrix", "OpenSubtitles", "ParaCrawl", "CCMatrix", "CCAligned",
+         # 镜像来源也要按语料身份分级，不能一律当"人工对齐"：
+         #   opus-100 —— OPUS 各子库混合采样，含字幕，属挖掘
+         #   kaihe    —— 二次加工网文，来源不明，必须过 LaBSE
+         # AIHub 不在里面：它是韩国政府人工翻译语料
+         "opus-100", "kaihe"}
+
+# 注册表一致性：import 期就把"清单里有、下载器里没有"的语料炸出来。
+# 放在模块级而不是测试里，是因为这个错误的表现是"开机跑 40 分钟后崩在 prep"，
+# 代价太高；宁可 import 时就失败。
+_unimplemented = set(CORPORA) - implemented_corpora()
+if _unimplemented:
+    raise RuntimeError(
+        f"prep.py 的 CORPORA 声明了没有下载实现的语料：{sorted(_unimplemented)}。\n"
+        f"  要么在 scripts/prepare_data.py 的 VERSIONS 里登记版本号，"
+        f"要么从 CORPORA 里删掉——不要留着一个跑不到的名字。"
+    )
 
 # 中文 -> 目标语 的字符数比区间（按国内镜像语料实测 p2-p98 标定，2026-12 重标）
 # 注意这是"字符数比"不是"词数比"：英文一个词平均 5 字母 + 1 空格，译成中文压成 2 字左右，
@@ -278,9 +329,14 @@ def collect(pair_a: str, pair_b: str, want: int, raw_dir: str, deduper: "Deduper
                 kept += 1
                 if len(out) >= want * over:
                     break
-            print(f"  [{pair_a}-{pair_b}] HF镜像: 收 {kept}", flush=True)
+            print(f"  [{pair_a}-{pair_b}] HF镜像: 收 {kept}"
+                  f"（源 {','.join(hf_source.corpus_names(pair_a, pair_b))}）", flush=True)
             if kept:
                 sources.add("hf-mirror")
+                # 把语料的真实身份带出来：zh-ja 是 CCMatrix（挖掘）、zh-vi 是
+                # kaihe（网文）、zh-en 是 opus-100（混合挖掘）、zh-ko 是 AIHub（人工）。
+                # 只记 "hf-mirror" 的话 sources & MINED 恒空，语义过滤会被静默跳过。
+                sources.update(hf_source.corpus_names(pair_a, pair_b))
         except Exception as e:  # noqa: BLE001
             print(f"  [{pair_a}-{pair_b}] HF镜像失败（{type(e).__name__}: {e}），回退 OPUS", flush=True)
         # 镜像已经够用就别再去撞 5KB/s 的 OPUS，否则白等几小时

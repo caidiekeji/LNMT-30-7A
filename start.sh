@@ -64,6 +64,23 @@ if ! bash scripts/fetch_ship.sh; then
   warn "想先修好再跑：bash scripts/fetch_ship.sh"
 fi
 
+# ---------- 2.5 镜像连通性 ----------
+# 只在真要跑 prep 时检查。prep 的取数顺序是「人工语料(OPUS) → 预筛包 → HF 镜像
+# → OPUS 兜底」；zh-ko / zh-vi / zh-ja 的大包（CCMatrix 319 / 588 / 787 MB，
+# kaihe 5 GB）在 OPUS 直连的 20 KB/s 下要 4–11 小时。hf-mirror 通就是秒级，
+# 不通就等于这个方向卡死。提前 6 秒告诉用户，比 40 分钟后才发现好。
+if [ ! -f data/v3/meta.json ]; then
+  b "2.5/5 检测 hf-mirror 连通性"
+  if curl -sI -m 6 https://hf-mirror.com/ >/dev/null 2>&1; then
+    echo "   hf-mirror 可达：zh-ko / zh-vi / zh-ja 的大包走这里"
+  else
+    warn "hf-mirror 不可达。zh-ko / zh-vi / zh-ja 会回退到 OPUS 直连，"
+    warn "CCMatrix 的 319 / 588 / 787 MB 在 20 KB/s 下要 4–11 小时，等于卡死。"
+    warn "10 秒后继续；要停下就先 Ctrl+C，把网络打通再跑。"
+    sleep 10
+  fi
+fi
+
 # ---------- 3 数据 ----------
 b "3/5 语料生产（12 方向）"
 if [ -f data/v3/meta.json ] && [ -f data/v3/train.src.npy ]; then

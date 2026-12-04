@@ -42,6 +42,7 @@ scripts/
   make_pure_v3.sh   打纯净源码包
 tests/
   audit_v3.py       24 条不变量（无需语料）
+  test_corpus_registry.py 9 条语料注册表一致性（无需网络）
   test_search_guard.py   23 条解码/损失断言
   test_label_pipeline.py 标签管线（需 data/smoke12）
   test_preflight.py 体检防呆（5 例，含反向测试）
@@ -119,6 +120,7 @@ python -m src.train --config configs/cpu_8core.yaml --data data/v3 --out runs/dr
 
 ```bash
 python tests/audit_v3.py            # 24 条不变量（无需语料）
+python tests/test_corpus_registry.py # 9 条语料注册表一致性（无需网络，秒级）
 python tests/test_clean.py          # 11 条清洗规则
 python tests/test_search_guard.py   # 23 条解码/损失断言（含 EOS 加权、lp_mode）
 python tests/test_label_pipeline.py # 标签管线：移位/语言 token/忽略位/往返（需 data/smoke12）
@@ -130,6 +132,10 @@ python tests/test_autoenv.py        # 硬件自适应策略（含伪造显卡的
 `audit_v3.py` 覆盖：分词器 id 布局、目标移位、causal 不泄漏、KV cache ≡ 全量 decode、
 beam=1 ≡ greedy、梯度全覆盖、ckpt 往返、best_chrf 不被覆盖、chrF2 与 sacrebleu 逐位一致、
 **评分口径由 `src/decode.py` 单一来源保证**（源码不得出现第二套 cap）。
+
+`test_corpus_registry.py` 是补在"审计全绿但一开机就崩"这个盲区上的：它锁定
+`CORPORA` / `MANUAL_ALIGNED` 必须是"真的有下载实现"的语料子集，并且验证
+`collect()` 在全部下载失败时能安静走完 6 个方向。**改语料清单必须同步跑这一份。**
 
 ## 实测数字（2 核 3GB 云主机）
 

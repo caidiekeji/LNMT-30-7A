@@ -32,6 +32,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.tokenizer import BOS, EOS, train_bpe  # noqa: E402
 
 OPUS = "https://object.pouta.csc.fi/OPUS-{corpus}/{version}/moses/{pair}.txt.zip"
+
+# **这张表就是"哪些语料真的能下"的单一真源。**
+# 只有列在这里的语料，fetch_pair 才会去拼 URL；不在表里的会被显式跳过并打印
+# [skip] 警告，而不是抛 KeyError 把整个 prep 进程带崩（2026-12 修）。
+# 新增语料必须同时做两件事：① 在这里登记版本号（先用 curl -sI 确认目录真实存在）
+# ② 在 tests/test_corpus_registry.py 的用例里补一条。
 VERSIONS = {
     "Tatoeba": "v2023-04-12",
     "TED2020": "v1",
@@ -43,9 +49,31 @@ VERSIONS = {
     "News-Commentary": "v16",
     "UNPC": "v1.0",
     "MultiUN": "v1",
+    # CCMatrix：务实版挖掘语料，是 zh-ko / zh-vi / zh-ja / zh-de 四个方向的
+    # 唯一或主要 OPUS 来源（实测 8 个 OPUS 库里只有它同时覆盖这四个）。
+    # 之前 prep.CORPORA 引用了它却没在这里登记，prep 一启动就 KeyError。
+    "CCMatrix": "v1",
 }
+
+# ALT（Asian Language Treebank, NICT）：不在 OPUS 上，单独一条直链，
+# 每个语种一个 data_<lang>.txt，**按行号对齐**，每行是 "ID<TAB>句子"。
+# 实测 2019-12-06 版：zh/ja/vi/en 各 20,106 行，四语严格对齐。
+# 量很小（2 万对），当不了训练主力，但它是 zh-vi 唯一的高质量人工源，
+# 也能给 zh-ja 补 2 万对干净句子。
+ALT_URL = ("https://www2.nict.go.jp/astrec-att/member/mutiyama/ALT/"
+           "ALT-Parallel-Corpus-20191206.zip")
+ALT_MEMBER = "ALT-Parallel-Corpus-20191206"
+ALT_FILES = {"en": "data_en.txt", "zh": "data_zh.txt",
+             "ja": "data_ja.txt", "vi": "data_vi.txt"}
+
 LANG_ALIASES = {"zh": ["zh_cn", "zh"], "ko": ["ko", "kor"], "ja": ["ja", "jpn"]}
 LANGS = ["en", "zh", "ru", "ko", "vi", "ja", "de"]
+
+
+def implemented_corpora() -> set:
+    """当前真正有下载实现的语料集合。所有清单（CORPORA/MANUAL_ALIGNED…）
+    都必须是它的子集，否则开机就会崩。"""
+    return set(VERSIONS) | {"ALT"}
 
 
 def candidates(lang: str):
@@ -63,6 +91,9 @@ def _remote_size(url: str) -> int:
         return -1
 
 
+_MISSING = set()   # 本进程内已确认 HTTP 4xx 的 URL，避免别名反复撞同一个 404
+
+
 def download(url: str, dst: str, retries: int = 3) -> bool:
     """下到 .part 再原子改名，并按 Content-Length 校验。
 
@@ -70,7 +101,14 @@ def download(url: str, dst: str, retries: int = 3) -> bool:
     本机走 HTTP 代理时 urllib 会 502，留下一个 2.7 MB 的残缺 zip，而校验逻辑
     认为"够大了"直接跳过，于是 zipfile 打不开、静默返回空语料 —— 表现为
     "这个语料库是空的"，实际是下载坏了。curl 在本机可用，改用它。
+
+    **404 只算一次。** 对象存储对不存在的 pair 返回 404，而 ``--fail`` 会把它变成
+    rc=22。这个 404 对"zh 的别名 zh_cn / zh × pair 的两种顺序"会重复撞 4 次，
+    再乘上 retries=3 就是 12 次无效请求——实测一个方向能白耗十几分钟，最后才
+    降级到真正有数据的源。所以 4xx 直接返回，不做重试，并在进程内记住这个 URL。
     """
+    if url in _MISSING:
+        return False
     want = _remote_size(url)
     if os.path.exists(dst) and want > 0 and os.path.getsize(dst) == want:
         return True
@@ -81,7 +119,7 @@ def download(url: str, dst: str, retries: int = 3) -> bool:
         tmp = dst + ".part"
         print(f"[dl] {url}  -> {dst}" + (f"  ({want/2**20:.0f} MB)" if want > 0 else ""))
         # --speed-limit/--speed-time：90 秒内均速低于 30 KB/s 直接放弃。
-        # 实测对象存储在国内约 5–50 KB/s，UNPC 中英包 1.53 GB 要跑几小时；
+        # 实测对象存储在国内约 5–50 KB/s，UNPC 中英包 1.43 GB 要跑几小时；
         # 不设闸门的话训练会静默卡在这里，看起来像"卡死"而不是"在下慢包"。
         r = subprocess.run(["curl", "-L", "--fail", "--retry", "2", "-m", "3600",
                             "--speed-limit", "30000", "--speed-time", "90",
@@ -93,6 +131,22 @@ def download(url: str, dst: str, retries: int = 3) -> bool:
                 return True
             print(f"[dl] 大小不符 {got} != {want}，第 {attempt+1} 次重试")
         else:
+            if r.returncode == 22:
+                _MISSING.add(url)
+                print(f"[dl] 不存在（HTTP 4xx/5xx），跳过该 pair", flush=True)
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+                return False
+            if r.returncode in (18, 28, 56):
+                # 18=传输中断 28=超时 56=接收失败：这是"网太慢/链路断"，
+                # 不是"文件损坏"。重试只会把同样的等待再来两遍——
+                # 实测 TED2020 的 27 MB ja-zh_cn 在 20 KB/s 上就是这么把
+                # prep 卡死 20 分钟的。直接降级到下一个源。
+                print(f"[dl] 链路太慢或中断（rc={r.returncode}），放弃该 pair，降级到下一个源",
+                      flush=True)
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+                return False
             print(f"[dl] curl rc={r.returncode} {r.stderr.strip()[:160]}")
             if want > 50 * 2**20:
                 print(f"[dl] 该包 {want/2**20:.0f} MB 太大且直连过慢（国内约 5–50 KB/s）。\n"
@@ -110,17 +164,77 @@ def fetch_pair(corpus: str, a: str, b: str, raw_dir: str, cap: int | None = None
 
     ``cap`` 限制读取行数（None = 全读）。**必须传 cap**：UNPC 中英解压后
     英文 2.75 GB + 中文 2.14 GB，整包 ``z.read()`` 在本机 3 GB 内存上直接 OOM。
+
+    约定：**这个函数永远不抛异常**。任何语料拿不到（没实现 / 404 / 网络不通 /
+    包损坏）都只返回 ``([], [])``，由调用方按"这个源不可用"降级到下一个源。
+    2026-12 之前这里会对未登记语料抛 KeyError，collect() 又没有 try，
+    结果是 prep 跑到 EMEA 就整个进程崩掉——而且只在 OPUS 不通、需要走降级路径
+    的机器上才复现，本地网络好时完全看不出来。
     """
+    if corpus not in implemented_corpora():
+        print(f"[skip] {corpus}: 没有下载实现（不在 VERSIONS / ALT 里），已跳过。"
+              f"新增语料请先在 scripts/prepare_data.py 登记版本号。", flush=True)
+        return [], []
+    if corpus == "ALT":
+        return _fetch_alt(a, b, raw_dir, cap=cap)
     for ca in candidates(a):
         for cb in candidates(b):
-            # OPUS 的 pair 名按字母序（de-en 而不是 en-de），两种顺序都试
+            # OPUS 的 pair 名不保证顺序，两种都试（实测多数库把 zh 排在后面：
+            # News-Commentary 是 de-zh/ja-zh，MultiUN 是 en-zh/ru-zh）
             for pair in (f"{ca}-{cb}", f"{cb}-{ca}"):
                 ok = _try_pair(corpus, ca, cb, pair, raw_dir, cap=cap)
                 if ok[0]:
                     return ok
     return [], []
+
+
+def _fetch_alt(a: str, b: str, raw_dir: str, cap: int | None = None):
+    """ALT（Asian Language Treebank）专用抓取器。
+
+    和 OPUS 的 zip 布局不同：一个包里每个语种一个 ``data_<lang>.txt``，
+    **按行号对齐**，每行形如 ``SNT.80188.1<TAB>意大利在法国……``。
+    所以不需要按文件名找 pair，取两个语种的文件按 zip() 对齐即可。
+    """
+    la = "zh" if a in ("zh", "zh_cn", "zh_tw") else a
+    lb = "zh" if b in ("zh", "zh_cn", "zh_tw") else b
+    if la not in ALT_FILES or lb not in ALT_FILES:
+        # ALT 只覆盖 en/zh/ja/vi；zh-ru / zh-ko / zh-de 直接不可用
+        return [], []
+    zpath = os.path.join(raw_dir, "ALT-Parallel-Corpus-20191206.zip")
+    if not download(ALT_URL, zpath):
+        return [], []
+    try:
+        with zipfile.ZipFile(zpath) as z:
+            def gen(lang):
+                member = f"{ALT_MEMBER}/{ALT_FILES[lang]}"
+                with z.open(member) as f:
+                    for line in f:
+                        s = line.decode("utf-8", "replace").rstrip("\r\n")
+                        _, sep, txt = s.partition("\t")
+                        yield txt if sep else s
+
+            A, B = [], []
+            for x, y in zip(gen(la), gen(lb)):
+                if not x or not y:
+                    continue
+                A.append(x)
+                B.append(y)
+                if cap and len(A) >= cap:
+                    break
+        if A and B and len(A) == len(B):
+            print(f"  [alt] {la}-{lb}: {len(A)} 行", flush=True)
+            return A, B
+    except Exception as e:  # noqa: BLE001
+        print(f"[zip] ALT {la}-{lb}: {e}")
+    return [], []
+
+
 def _try_pair(corpus, ca, cb, pair, raw_dir, cap=None):
-    url = OPUS.format(corpus=corpus, version=VERSIONS[corpus], pair=pair)
+    version = VERSIONS.get(corpus)
+    if version is None:     # 双保险：正常走不到，fetch_pair 已拦
+        print(f"[skip] {corpus}: VERSIONS 里没有版本号", flush=True)
+        return [], []
+    url = OPUS.format(corpus=corpus, version=version, pair=pair)
     zpath = os.path.join(raw_dir, f"{corpus}.{pair}.zip")
     if not download(url, zpath):
         return [], []

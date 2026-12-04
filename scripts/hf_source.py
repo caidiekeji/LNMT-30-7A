@@ -28,28 +28,40 @@ HF = "https://hf-mirror.com/datasets/{repo}/resolve/main/{path}"
 SOURCES = {
     ("zh", "en"): [
         dict(repo="Helsinki-NLP/opus-100", path="en-zh/train-00000-of-00001.parquet",
-             kind="parquet", cols=("zh", "en")),
+             kind="parquet", cols=("zh", "en"),
+             corpus="opus-100", mined=True),
     ],
     ("zh", "ko"): [
         # AIHub 韩中翻译（韩国政府语料库），比 OPUS 的 zh-ko 干净得多
         dict(repo="traintogpb/aihub-kozh-translation-integrated-base-1m", path="train.csv",
-             kind="csv", cols=("zh", "ko")),
+             kind="csv", cols=("zh", "ko"),
+             corpus="AIHub", mined=False),
     ],
     ("zh", "ja"): [
         dict(repo="larryvrh/CCMatrix-v1-Ja_Zh-filtered",
              path="data/train-00000-of-00002-739bbfaf551c350f.parquet",
-             kind="parquet", cols=("zh", "ja")),
+             kind="parquet", cols=("zh", "ja"),
+             corpus="CCMatrix", mined=True),
         dict(repo="larryvrh/CCMatrix-v1-Ja_Zh-filtered",
              path="data/train-00001-of-00002-4fdf27994637b32a.parquet",
-             kind="parquet", cols=("zh", "ja")),
+             kind="parquet", cols=("zh", "ja"),
+             corpus="CCMatrix", mined=True),
     ],
     ("zh", "vi"): [
         # 二次加工语料，来源不明，靠闸门 + LaBSE 兜底
-        dict(repo="thevan2404/zh-vi-translation", path="train.csv", kind="csv", cols=("zh", "vi")),
+        dict(repo="thevan2404/zh-vi-translation", path="train.csv", kind="csv", cols=("zh", "vi"),
+             corpus="kaihe", mined=True),
     ],
     # zh-de / zh-ru：镜像上没有可用源（DAComp 是评测基准不是语料，已剔除），
     # 改用本机预筛包 data/ship/*.tsv（由国际带宽好的机器下 OPUS 后过闸门）
 }
+#
+# **corpus / mined 这两个字段不是装饰。**
+# collect() 靠 ``sources & MINED`` 决定要不要跑 LaBSE 语义过滤。原先这里只有
+# repo/path，collect() 统一记成 "hf-mirror"，这个标签不在 MINED 里，于是
+# zh-ja 的 CCMatrix（网页挖掘）和 zh-vi 的 kaihe（网文）全部被当成"人工对齐"、
+# 跳过了语义过滤，挖掘噪声直接进训练集；日志还会打印"全为人工对齐"这种
+# 完全相反的结论。现在把语料身份一路带到 collect() 里。
 
 DESC = {
     ("zh", "en"): "opus-100 中英 100 万",
@@ -156,6 +168,19 @@ _READERS = {"parquet": _iter_parquet, "csv": _iter_csv, "zip": _iter_zip}
 
 def has_source(a, b):
     return (a, b) in SOURCES or (b, a) in SOURCES
+
+
+def corpus_names(a, b):
+    """这个方向在镜像上有哪些语料（"CCMatrix" / "kaihe" / …）。
+    collect() 拿它写进 sources，决定要不要跑 LaBSE 过滤。"""
+    key = (a, b) if (a, b) in SOURCES else (b, a)
+    return sorted({s.get("corpus", "unknown") for s in SOURCES.get(key, [])})
+
+
+def is_mined(a, b):
+    """镜像源的任一条是挖掘/二次加工语料就算 True。"""
+    key = (a, b) if (a, b) in SOURCES else (b, a)
+    return any(s.get("mined", True) for s in SOURCES.get(key, []))
 
 
 def iter_pairs(a, b, cap=1_500_000):

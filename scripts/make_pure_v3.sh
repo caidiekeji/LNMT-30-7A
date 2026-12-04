@@ -26,7 +26,7 @@ cp scripts/prep.py scripts/prepare_data.py scripts/hf_source.py scripts/fetch_he
    scripts/harvest_opus.py scripts/overfit_test.py scripts/progress.py scripts/make_pure_v3.sh \
    scripts/fetch_corpus.py scripts/session.sh scripts/backup.sh scripts/fetch_ship.sh \
    "$STAGE/scripts/"
-cp tests/verify_v3.py tests/test_preflight.py tests/test_clean.py tests/audit_v3.py tests/test_autoenv.py tests/test_search_guard.py tests/test_label_pipeline.py "$STAGE/tests/"
+cp tests/verify_v3.py tests/test_preflight.py tests/test_clean.py tests/audit_v3.py tests/test_autoenv.py tests/test_search_guard.py tests/test_label_pipeline.py tests/test_corpus_registry.py "$STAGE/tests/"
 cp configs/cpu_8core.yaml configs/overfit_small.yaml "$STAGE/configs/"
 
 # ---- 文档（设计 + 质量闸门 + 工作约定 + 修复台账）----

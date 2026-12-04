@@ -155,3 +155,80 @@ python tests/audit_v3.py && python tests/test_search_guard.py && python tests/te
    对已收敛到错误局部解的 ckpt 事后加权，实测指标一位不动（85.4→85.4）。
 3. **超长输入**：`src/infer.py` 已在调用侧截断并保留 `<eos>`、打告警；
    模型层保留抛 `ValueError`（静默截断会让“翻译错了”伪装成“模型不行”）。
+
+---
+
+## 6. 2026-12-04 补充：语料层四个缺陷（P59–P62）
+
+这一轮是围绕"6 个方向到底能不能自动下到"做的实测，挖出的问题全部在**数据生产入口**，
+不在模型侧。共同特征是：**`audit_v3.py` 24/24 全绿，但 `bash start.sh` 开不了机。**
+
+### P59 语料注册表漂移 → prep 开机即崩
+
+`prep.CORPORA` 写了 `EMEA` 和 `CCMatrix`，`prepare_data.VERSIONS` 里两个都没有。
+`_try_pair` 里 `VERSIONS[corpus]` 直接 `KeyError`，而 `collect()` 没有 try，
+`fetch_pair` 也没有 try → 整个 prep 进程退出 → `start.sh` 第 3 步 `die`。
+
+**最阴的地方**：EMEA 排在"降级路径"上。只要前面的人工语料（UNPC/MultiUN/
+News-Commentary/TED2020）把量收满了就提前 return，永远走不到 EMEA。所以本地网络好、
+UNPC 能下的时候完全复现不出来；只有在魔搭这种 OPUS 直连超时、必须一路降级的机器上才炸。
+
+**修**：`VERSIONS` 补 `"CCMatrix": "v1"`（实测 6 个方向里 CCMatrix 是 zh-ko 与 zh-vi 的
+唯一大体量源，319 / 588 MB，去掉就只剩 8.5 / 12.4 MB）；EMEA 实测 6 方向全空
+（欧洲药品局 24 语，无中文侧），从 `CORPORA` 移除。另外加两道护栏：
+`_try_pair` 对未登记语料打印 `[skip]` 并返回空（永不抛），`prep.py` 在 import 期断言
+`CORPORA ⊆ implemented_corpora()`，不同步就当场失败而不是跑 40 分钟后崩。
+
+### P60 "声明了但没有实现"的假支持
+
+`MANUAL_ALIGNED` 里有 `ALT` / `RuZhCorp` / `WCC-JCN`，`VERSIONS` 里一个都没有。
+三者都会以同样的方式 `KeyError`。这三个恰好是用户清单里中日、中越、中俄的主力源，
+所以"看起来支持"造成了很大的误判空间。
+
+**修**：
+- **ALT 真实现**（`_fetch_alt`）。NICT 固定直链、无需注册，包内每语种一个
+  `data_<lang>.txt`、按行号对齐、行格式 `ID<TAB>句子`。实测 zh/ja/vi/en 各 20,106 行，
+  简体、新闻类、人工。已能切 zh-ja / zh-vi / zh-en。
+  **踩过的坑**：只把它写进 `MANUAL_ALIGNED` 不够——`collect()` 只遍历
+  `(corpora or CORPORA)`，不在 `CORPORA` 里就永远不会被调用。第一版改完跑出来
+  ALT 一次都没触发，就是这个原因。
+- **RuZhCorp / WCC-JCN 移除**：前者要 `ruscorpora.ru` 注册后人工下载，后者全量要发邮件申请
+  （GitHub 只放 20 万 demo），WCC-JCL 还是网易云歌词（体裁与书面定位冲突）。
+  改为在 `docs/CORPUS_SHORTLIST.md` 记录"知道、评估过、决定不用 + 为什么"。
+
+### P61 镜像源身份丢失 → LaBSE 语义过滤被静默跳过
+
+`collect()` 把 HF 镜像的所有来源统一记成 `"hf-mirror"`。而 `MINED`（挖掘类名单）里
+没有这个标签，于是 `sources & MINED` 恒为空 → 判定"全为人工对齐" → **跳过语义过滤**。
+受影响的是 zh-ja 的 CCMatrix（网页挖掘）、zh-vi 的 kaihe（网文）、zh-en 的 opus-100
+（混合采样，含字幕）——三个方向的挖掘噪声直接进训练集，日志还打印"全为人工对齐"这种
+完全相反的结论。
+
+**修**：`hf_source.SOURCES` 每条加 `corpus` / `mined` 两个字段，新增 `corpus_names()` /
+`is_mined()`，`collect()` 把真实语料名写进 `sources`，`MINED` 补 `opus-100` / `kaihe`。
+判据结果：zh-ja / zh-vi / zh-en 会过滤；zh-ko 的 AIHub 是韩国政府人工语料，正确地不过滤
+（省时间，也不误杀）。
+
+### P62 404 与慢链路的无意义重试把 prep 卡死
+
+`download()` 对任何失败都重试 3 次。而 OPUS 对不存在的 pair 返回 404（`--fail` → rc=22），
+`zh` 的别名 `zh_cn` / `zh` × pair 的两种顺序 × `ja` 的别名 `ja` / `jpn`，
+一个方向能撞 8–12 次无效请求。更糟的是 rc=18/28/56（传输中断/超时）也重试，
+TED2020 的 27 MB `ja-zh_cn` 在 20 KB/s 上把 prep 卡了 20 分钟才被 timeout 杀掉。
+
+**修**：rc=22 记入进程内 `_MISSING` 并立即返回（不重试、不再撞同一个 URL）；
+rc=18/28/56 视为"链路太慢"，同样直接放弃并降级到下一个源——重试不会让网变快。
+改完后同一次 zh-ja 生产的无效请求从 12 次降到 2 次。
+
+### 回归
+
+新增 `tests/test_corpus_registry.py`（9 条，不联网、秒级）：注册表子集、全语料全方向
+不抛异常、`collect()` 全不可用时不崩、ALT 解析器合成 zip 单测、镜像源身份不丢失。
+
+```
+audit_v3 24/24   test_corpus_registry 9/9   test_clean 11/11
+test_search_guard 22/22（1 条需实验权重）   verify_v3 PASS   test_autoenv PASS
+```
+
+端到端实测（默认 CORPORA 顺序，真下载）：zh-ja 收 News-Commentary 60 + ALT 1440，
+定稿 500 对双向 1000；zh-vi 收 ALT 1500，定稿 500 对双向 1000；打包与 meta 正常写出。
