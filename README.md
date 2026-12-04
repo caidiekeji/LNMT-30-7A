@@ -71,13 +71,23 @@ python -m src.train --config configs/cpu_8core.yaml --data data/v3 --out runs/v3
 ## 快速开始
 
 ```bash
-pip install -r requirements.txt
-# 1) 生产语料（12 方向；预筛包放 data/ship 可跳过直连 OPUS）
-bash run_v3.sh prep
-# 2) 体检 + 过拟合 + 正式训练（体检不过直接拒绝）
-bash run_v3.sh train
-# 3) 评测：每方向 200 句，chrF / chrF++ / 95% CI
-python -m src.evaluate --ckpt runs/v3/best.pt --data data/v3 --n 200 --beam 4
+cd /mnt/workspace
+git clone https://github.com/caidiekeji/LNMT-30-7A.git
+cd LNMT-30-7A && bash start.sh
+```
+
+一条命令做完全部：环境检查 → 依赖 → 语料下载（带 sha256 校验）→ 12 方向数据生产 →
+过拟合闸门 → 训练到点存盘。**中断后重跑同一条命令会从断点接上**，不需要额外参数。
+操作单见 [`docs/启动训练.md`](docs/启动训练.md)。
+
+要分步控制：
+
+```bash
+bash start.sh --check        # 只体检环境，不下载不训练（几秒）
+bash run_v3.sh prep          # 只做语料 + 体检
+bash run_v3.sh smoke         # 300 步真数据冒烟 + 续训接续验证（约 35 分钟）
+bash scripts/session.sh 7.5  # 只跑一轮训练（到点自动存盘）
+bash run_v3.sh eval          # 束搜索评测，每方向 200 句
 ```
 
 只跑体检（几秒，不训练）：

@@ -24,18 +24,20 @@ cp src/__init__.py src/clean.py src/data.py src/dedup.py src/evaluate.py src/inf
    "$STAGE/src/"
 cp scripts/prep.py scripts/prepare_data.py scripts/hf_source.py scripts/fetch_heldout.py scripts/calibrate_sim.py \
    scripts/harvest_opus.py scripts/overfit_test.py scripts/progress.py scripts/make_pure_v3.sh \
-   scripts/fetch_corpus.py scripts/session.sh scripts/backup.sh \
+   scripts/fetch_corpus.py scripts/session.sh scripts/backup.sh scripts/fetch_ship.sh \
    "$STAGE/scripts/"
 cp tests/verify_v3.py tests/test_preflight.py tests/test_clean.py tests/audit_v3.py tests/test_autoenv.py tests/test_search_guard.py tests/test_label_pipeline.py "$STAGE/tests/"
 cp configs/cpu_8core.yaml configs/overfit_small.yaml "$STAGE/configs/"
 
 # ---- 文档（设计 + 质量闸门 + 工作约定 + 修复台账）----
 cp docs/DESIGN_V3.md docs/QUALITY_GATES.md docs/FIXES_V3.3.md \
-   docs/WORKING_AGREEMENT.md docs/START_HERE.md docs/BACKUP.md docs/CORPUS_SHORTLIST.md "$STAGE/docs/"
+   docs/WORKING_AGREEMENT.md docs/START_HERE.md docs/BACKUP.md docs/CORPUS_SHORTLIST.md \
+   docs/启动训练.md "$STAGE/docs/"
 
 # ---- 根文件 ----
-cp README.md .gitignore run_v3.sh requirements.txt "$STAGE/"
-chmod +x "$STAGE/run_v3.sh" "$STAGE/scripts/make_pure_v3.sh" "$STAGE/scripts/session.sh"
+cp README.md .gitignore run_v3.sh start.sh requirements.txt "$STAGE/"
+chmod +x "$STAGE/run_v3.sh" "$STAGE/start.sh" "$STAGE/scripts/make_pure_v3.sh" \
+         "$STAGE/scripts/session.sh" "$STAGE/scripts/fetch_ship.sh" "$STAGE/scripts/backup.sh"
 
 cat > "$STAGE/data/ship/README.md" <<'EOF'
 # 预筛语料放置处

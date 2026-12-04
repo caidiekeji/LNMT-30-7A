@@ -39,11 +39,11 @@ if ! python -c "import pyarrow" 2>/dev/null; then
   pip install -q "pyarrow>=14,<17" 2>&1 | tail -2 | tee -a "$LOG"
 fi
 
-if [ ! -f data/ship/zh-de.tsv ]; then
-  echo "[ship] 下载预筛语料包" | tee -a "$LOG"
-  curl -sL --max-time 900 -o data/ship.tar.gz "$SHIP_URL" \
-    && tar xzf data/ship.tar.gz -C data && rm -f data/ship.tar.gz
-  [ -f data/ship/zh-de.tsv ] || { echo "[fail] 预筛包解压失败" | tee -a "$LOG"; exit 1; }
+# 语料获取的单一来源：scripts/fetch_ship.sh（sha256 校验 + 备用源）。
+# 这里不再自己 curl/tar，避免两套下载逻辑给出不同结果。
+bash scripts/fetch_ship.sh 2>&1 | tee -a "$LOG"
+if [ ${PIPESTATUS[0]} -ne 0 ]; then
+  echo "[ship] 预筛语料不可用，prep 将回退直连 OPUS 拉 zh-de/zh-ru（较慢）" | tee -a "$LOG"
 fi
 
 if [ "$STAGE" = "all" ] || [ "$STAGE" = "prep" ]; then

@@ -50,7 +50,7 @@ fi
 for f in "$DATA/meta.json" "$DATA/train.src.npy" "$DATA/tokenizer/merges.txt"; do
   if [ ! -f "$f" ]; then
     echo "[session] 缺少 $f"
-    echo "          先跑：python scripts/prep.py --out $DATA --raw data/raw --per-pair 50000"
+    echo "          数据还没生产。直接跑：bash start.sh   （会自动做完语料、体检、闸门再训练）"
     exit 1
   fi
 done
