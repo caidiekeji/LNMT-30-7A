@@ -8,8 +8,8 @@
 set -uo pipefail
 
 WINDOW_MIN="${WINDOW_MIN:-240}"      # 这个实例从开出来到被回收的总分钟数
-PKG_URL="https://aka.doubaocdn.com/s/AK6l6x60AK"
-PKG_SHA="d73bd57c9a28b28af45c0e27f8ba917de29caea74da0e217ce9140dcc717dbb1"
+PKG_URL="https://aka.doubaocdn.com/s/C6N5V0YxL6"
+PKG_SHA="f140361a38bd569accbf21ffcab1645b241acd414d4982611b33c25f611d06d5"
 WORK="${WORK:-/home/aistudio/work}"
 DIR="$WORK/LNMT-30-7A-v3"
 T0=$(date +%s)

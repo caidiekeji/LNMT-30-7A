@@ -16,14 +16,22 @@ import fcntl
 import os
 import shutil
 
-PERSISTENT_ROOTS = ("/mnt/workspace",)
+PERSISTENT_ROOTS = ("/mnt/workspace", "/home/aistudio")
 # 这几个前缀在任何平台都不该放训练产物
 FORBIDDEN_PREFIXES = ("/root/", "/tmp/", "/var/tmp/")
 
 
-def _is_modelScope() -> bool:
-    """魔搭实例的判据：/mnt/workspace 存在。云主机上没有这个目录，不会误拦。"""
-    return os.path.isdir("/mnt/workspace")
+def _persist_root() -> str | None:
+    """当前平台上真正持久化的那个根目录；都不是（云主机）返回 None。
+
+    原来只认 /mnt/workspace（魔搭），飞桨上用 /home/aistudio/work，判据恒为假，
+    护栏等于静默关闭 —— 在飞桨放错目录不会被拦，实例回收才发现产物全丢。
+    现在按平台逐个探测，谁在就是谁。
+    """
+    for p in PERSISTENT_ROOTS:
+        if os.path.isdir(p):
+            return p
+    return None
 
 
 def check_persistent(path: str, what: str = "项目") -> None:
@@ -31,16 +39,18 @@ def check_persistent(path: str, what: str = "项目") -> None:
     if os.environ.get("NM_ALLOW_NONPERSISTENT"):
         return
     ap = os.path.abspath(path)
+    root = _persist_root()
+    hint = f"/mnt/workspace（魔搭）或 /home/aistudio/work（飞桨）" if root is None else root
     if any(ap.startswith(p) for p in FORBIDDEN_PREFIXES):
         raise SystemExit(
             f"[guard] {what}在 {ap}：这个位置（/root、/tmp）实例一停就清空。\n"
-            f"        请移到 /mnt/workspace 下再跑。\n"
+            f"        请移到平台持久目录 {hint} 下再跑。\n"
             f"        确实要冒险，加环境变量 NM_ALLOW_NONPERSISTENT=1")
-    if _is_modelScope() and not ap.startswith(PERSISTENT_ROOTS):
+    if root and not ap.startswith(root):
         raise SystemExit(
-            f"[guard] {what}在 {ap}，不在 /mnt/workspace 下。\n"
-            f"        魔搭只有 /mnt/workspace 持久化，其他位置重启即丢。\n"
-            f"        修：mv {ap} /mnt/workspace/ && cd /mnt/workspace/{os.path.basename(ap)}\n"
+            f"[guard] {what}在 {ap}，不在本平台的持久目录 {root} 下。\n"
+            f"        其他位置实例一停就清空，跑满一轮才发现就晚了。\n"
+            f"        修：mv {ap} {root}/ && cd {root}/{os.path.basename(ap)}\n"
             f"        确实要冒险，加环境变量 NM_ALLOW_NONPERSISTENT=1")
 
 

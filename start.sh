@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # 一条命令，从「刚 clone 下来」跑到「开始训练」。
 #
-#   bash start.sh              全自动：环境 → 依赖 → 语料 → 数据 → 闸门 → 训练
+#   bash start.sh              全自动：环境 → 依赖 → 语料 → 数据 → 闸门 → 冒烟 → 训练
 #   bash start.sh --check      只体检环境，不下载不训练（几秒出结果）
-#   HOURS=7 bash start.sh      本轮训练上限（默认 7.5；平台硬停 8 小时）
+#   HOURS=3 bash start.sh      本轮训练上限小时数（不传默认 7.5）
 #
 # 幂等：任何阶段中断，重跑同一条命令会从断点接着来 ——
 #   不重下语料、不重跑 prep、不重跑过拟合闸门、自动从 last.pt 续训。
@@ -28,14 +28,19 @@ MEMG=$(free -g 2>/dev/null | awk '/^Mem:/{print $2}')
 FREEG=$(df -BG --output=avail . 2>/dev/null | tail -1 | tr -dc '0-9')
 echo "   python $PYV / $CORES 核 / 内存 ${MEMG:-?}G / 磁盘可用 ${FREEG:-?}G"
 
-# 魔搭只有 /mnt/workspace 持久化。跑在 /root、/tmp 里，实例一停就全没了，
-# 而且是 8 小时之后才发现 —— 所以这里直接拒绝，不给"侥幸跑一次"的机会。
-if [ -d /mnt/workspace ] && [ -z "${NM_ALLOW_NONPERSISTENT:-}" ]; then
+# 平台持久目录各不相同：魔搭是 /mnt/workspace，飞桨是 /home/aistudio/work。
+# 落在 /root、/tmp 里实例一停就全没，而且是跑到最后才发现 —— 直接拒绝。
+# 两个都不存在（=本机）时不做限制。
+PERSIST=""
+for d in /mnt/workspace /home/aistudio; do
+  if [ -d "$d" ]; then PERSIST="$d"; break; fi
+done
+if [ -n "$PERSIST" ] && [ -z "${NM_ALLOW_NONPERSISTENT:-}" ]; then
   case "$ROOT" in
-    /mnt/workspace/*) ;;
-    *) die "项目在 $ROOT，不在 /mnt/workspace 下。
-       魔搭只有 /mnt/workspace 是持久的，其他位置实例一停就清空。
-       修：mv \"$ROOT\" /mnt/workspace/ && cd /mnt/workspace/$(basename "$ROOT") && bash start.sh" ;;
+    "$PERSIST"/*) ;;
+    *) die "项目在 $ROOT，不在平台持久目录 $PERSIST 下。
+       这个位置实例一停就清空，跑满一轮才发现就晚了。
+       修：mv \"$ROOT\" $PERSIST/ && cd $PERSIST/$(basename "$ROOT") && bash start.sh" ;;
   esac
 fi
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 跑**一轮**训练。魔搭免费实例单次最长 8 小时，所以训练就是"跑一轮 → 停 → 再跑一轮"。
+# 跑**一轮**训练。平台单次实例有硬时限，所以训练就是"跑一轮 → 停 → 再跑一轮"。
 #
 #   bash scripts/session.sh           # 默认 7.5 小时一轮（留 30 分钟余量存盘）
 #   bash scripts/session.sh 7         # 7 小时一轮
@@ -21,17 +21,21 @@ mkdir -p "$LOGDIR" "$OUT"
 echo "────────────────────────────────────────────────────"
 echo " LNMT-30-7A · 一轮训练"
 echo " 项目 $ROOT"
-echo " 上限 ${HOURS}h（平台硬停 8h，提前 30 分钟主动存盘）"
+echo " 上限 ${HOURS}h（到点主动存 last.pt 后退出）"
 echo "────────────────────────────────────────────────────"
 
-# ---- 1. 路径检查：不在 /mnt/workspace 就拒绝 ----
-if [ -d /mnt/workspace ] && [ -z "${NM_ALLOW_NONPERSISTENT:-}" ]; then
+# ---- 1. 路径检查：不在平台持久目录就拒绝 ----
+PERSIST=""
+for d in /mnt/workspace /home/aistudio; do
+  if [ -d "$d" ]; then PERSIST="$d"; break; fi
+done
+if [ -n "$PERSIST" ] && [ -z "${NM_ALLOW_NONPERSISTENT:-}" ]; then
   case "$ROOT" in
-    /mnt/workspace/*) ;;
+    "$PERSIST"/*) ;;
     *)
-      echo "[guard] 项目在 $ROOT，不在 /mnt/workspace 下。"
-      echo "        魔搭只有 /mnt/workspace 持久化，其他位置实例一停就清空。"
-      echo "        修：mv \"$ROOT\" /mnt/workspace/ && cd /mnt/workspace/$(basename "$ROOT") && bash scripts/session.sh"
+      echo "[guard] 项目在 $ROOT，不在平台持久目录 $PERSIST 下。"
+      echo "        这个位置实例一停就清空，跑满一轮才发现就晚了。"
+      echo "        修：mv \"$ROOT\" $PERSIST/ && cd $PERSIST/$(basename "$ROOT") && bash scripts/session.sh"
       exit 1
       ;;
   esac
