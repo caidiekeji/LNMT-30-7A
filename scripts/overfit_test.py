@@ -7,7 +7,7 @@
     背不下来 = 管线有 bug，立刻停，只损失 10 分钟。
 
 用法：
-    python scripts/overfit_test.py --config configs/cpu_8core.yaml --data data/v2
+    python scripts/overfit_test.py --config configs/cpu_8core.yaml --data data/v3
 退出码 0 = 通过，1 = 失败。
 """
 from __future__ import annotations

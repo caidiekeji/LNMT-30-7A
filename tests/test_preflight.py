@@ -6,7 +6,7 @@
   1. 正常数据                      -> 通过
   2. meta 声称切分版本是 v3.0       -> 拦（数据集来自旧分词器）
   3. merges.txt 被换掉（sha 不符）  -> 拦（词表文件与记录不一致）
-  4. 用"逐字切"分词器生成的数据     -> 拦（中文多字 token 占比恒为 0.000，这正是 v2 的病根）
+  4. 用"逐字切"分词器生成的数据     -> 拦（中文多字 token 占比恒为 0.000，这正是逐字切分的病根）
   5. valid 里混进 &quot; 实体          -> 拦（抓取残留没清洗，评测尺子被污染）
 
 第 4 条是关键：它不依赖任何声明，直接量 tokens/字符。就算有人把版本号改成 v3.2，
@@ -65,7 +65,7 @@ def train_tok(tmp, per_char=False, vocab=6000):
     corpus = os.path.join(tmp, "c.txt")
     with open(corpus, "w", encoding="utf-8") as f:
         for a, b in zip(zh, xx):
-            if per_char:      # 模拟 v2：每个汉字单独成 piece，BPE 学不到跨字合并
+            if per_char:      # 模拟逐字切：每个汉字单独成 piece，BPE 学不到跨字合并
                 a = "".join(ch if not ("\u3400" <= ch <= "\u9fff") else f" {ch} " for ch in a)
             f.write(a + "\n"); f.write(b + "\n")
     return train_bpe([corpus], vocab, os.path.join(tmp, "tokenizer"), max_lines=None, max_words=400000)

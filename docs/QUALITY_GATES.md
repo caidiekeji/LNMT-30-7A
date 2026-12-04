@@ -21,9 +21,9 @@
 
 | 检查 | 通过标准 | 谁来做 |
 |---|---|---|
-| 6 个方向都有数据 | 每个方向 ≥ 50k | `inspect_v2.py` 自动 |
-| 方向标签正确 | 不存在 zh→zh 这种自环 | `inspect_v2.py` |
-| 长度分布 | 中位 10–40 子词，无大量 248 截断 | `inspect_v2.py` |
+| 6 个方向都有数据 | 每个方向 ≥ 50k | `src/preflight.py` 自动 |
+| 方向标签正确 | 不存在 zh→zh 这种自环 | `src/preflight.py` |
+| 长度分布 | 中位 10–40 子词，无大量截断 | `src/preflight.py` |
 | 重复率 | 随机抽样重复 < 2% | 抽样脚本 |
 | 相似度阈值 | 按语料实测 p5 标定，不是估的 | `calibrate_sim.py` |
 | 人工抽检 | 每方向 20 条，可接受率 ≥ 85% | 人 |
@@ -40,7 +40,7 @@
 **过拟合测试**：拿 8 条样本，训 300 步，必须 loss → 接近 0、解码结果和原文几乎一致。
 
 ```bash
-python scripts/overfit_test.py --config configs/cpu_8core.yaml --data data/v2 --steps 300
+python scripts/overfit_test.py --config configs/cpu_8core.yaml --data data/v3 --steps 300
 ```
 
 - 通过 → 模型、数据管线、分词、解码全部正确，可以放心烧几小时
@@ -90,18 +90,6 @@ python scripts/overfit_test.py --config configs/cpu_8core.yaml --data data/v2 --
 
 ---
 
-## Gate 6 · 端侧（Y66）
-
-| 检查 | 通过标准 |
-|---|---|
-| 短句延迟 | P50 < 0.5s、P95 < 1s |
-| 20 字句延迟 | < 3s |
-| 内存峰值 | < 400MB |
-| 真实文本验收 | 20 条日常句，可用率 ≥ 70% |
-
-**没跑过这一步，就不能说“能部署”。**
-
----
 
 ## 当前状态对账
 
@@ -113,4 +101,3 @@ python scripts/overfit_test.py --config configs/cpu_8core.yaml --data data/v2 --
 | Gate 3 训练中 | ⚠️ 本次加分方向评估 |
 | Gate 4 评测 | ❌ 缺 FLORES，valid 同分布偏高 |
 | Gate 5 导出 | ❌ 未开始 |
-| Gate 6 端侧 | ❌ 未开始 |

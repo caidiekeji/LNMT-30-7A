@@ -59,7 +59,7 @@ if [ "$STAGE" = "all" ] || [ "$STAGE" = "prep" ]; then
     --over "$OVER" --sim-model "$SIM_MODEL" $SIM_ARGS 2>&1 | tee -a "$LOG"
   [ ${PIPESTATUS[0]} -ne 0 ] && { echo "[fail] 语料阶段失败" | tee -a "$LOG"; exit 1; }
   # 数据自检统一走 src/preflight.py（八道闸门 + 分词器自洽 + 脏残留）：
-  # 它是唯一权威，旧的 scripts/inspect_v2.py 已经删掉，避免两套判据给出不同结论。
+  # 它是唯一权威，不要另写一套判据，否则两套判据会给出不同结论。
   echo "[check] 数据体检（preflight）" | tee -a "$LOG"
   python -m src.train --config "$CFG" --data data/v3 --out runs/v3 --dry-run 2>&1 | tee -a "$LOG"
   [ ${PIPESTATUS[0]} -ne 0 ] && { echo "[fail] 数据体检失败，拒绝开训" | tee -a "$LOG"; exit 1; }

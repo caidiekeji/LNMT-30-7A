@@ -1,0 +1,41 @@
+# ---- 字节码与打包产物 ----
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+build/
+*.egg
+
+# ---- 虚拟环境 ----
+.venv/
+venv/
+env/
+
+# ---- 语料、词表、权重（体积大，不进仓库）----
+data/
+*.pt
+*.pth
+*.ckpt
+*.npy
+*.npz
+*.bin
+*.tar
+*.tar.gz
+*.zip
+*.tflite
+*.onnx
+
+# ---- 训练与评测产物 ----
+runs/
+dist/
+experiments/
+*.log
+*.jsonl
+
+# ---- 编辑器与系统 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*~

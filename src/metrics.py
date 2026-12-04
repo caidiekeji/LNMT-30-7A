@@ -5,14 +5,14 @@
 * ``strip_ws`` 有两个口径，默认 **True（对齐 sacrebleu / 论文口径，可跨系统比较）**；
   ``strip_ws=False`` 是内部严格口径：**保留空白**，于是
   ``"the cat is on the table"`` 与 ``"thecatisonthetable"`` 不再同分。
-  v2 只报了去空白口径，导致"词边界全错"完全不可见；v3 两个都算、都记日志，
+  早期只报了去空白口径，导致"词边界全错"完全不可见；现在两个都算、都记日志，
   ``best.pt`` 按严格口径挑。对外汇报必须注明用的是哪一个。
 * **默认 word_order=0，即 chrF2**：这一口径与 sacrebleu 逐位一致（实测 diff=0.000000），
   任何外部团队都能复现我们的数字。``word_order=2``（chrF++）仍然提供，用于压掉
   "字符集合相同、词序打乱"的假高分，但它与 sacrebleu 存在 ≤0.05 的口径差
   （word n-gram 的 clip 方式不同），**不能当成交付基准分**。
 * 语料级默认 **micro**（先把全语料 n-gram 计数累加再算 P/R），与 sacrebleu 一致；
-  ``mode="mean"`` 是 v2 的逐句平均口径，只留给历史结果对齐用。
+  ``mode="mean"`` 是逐句平均口径，只留给历史结果对齐用。
 
 ``chrf_report`` 额外给 precision / recall：MEAN 掉分时能立刻分清是「漏译」（recall 低）
 还是「多译/重复」（precision 低）。

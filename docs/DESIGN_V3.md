@@ -1,15 +1,15 @@
 # v3 设计：对标 mBART / NLLB 的系统性返工
 
-> 起因：v2 训完 4438 步，MEAN chrF 12.66，样例出现「中文通顺但跑题」。
+> 起因：早期版本训完 4438 步，MEAN chrF 12.66，样例出现「中文通顺但跑题」。
 > 排查后发现不是「数据不够多」或「模型不够大」，而是**三个结构性错误**。
-> 约束已变更：部署设备不再限定 ESP32-S3（可能 Y66 / 红米 K30 或更高），
-> 因此所有为 MCU 做的妥协全部撤销。
+> 约束：部署设备不限定，任何能跑 CPU 推理的机器都可以，
+> 因此早期为微控制器做的妥协全部撤销。
 
 ---
 
 ## 一、对标总表
 
-| 设计点 | mBART-50 | NLLB-200 | OPUS-MT | 我们（v2，错） | 我们（v3，已改） |
+| 设计点 | mBART-50 | NLLB-200 | OPUS-MT | 早期做法 | 当前做法 |
 |---|---|---|---|---|---|
 | 源端语言标识 | `<lang>` token 前置 | 由 encoder 自行判断 + 语言对 token | 单模型单方向 | 语言 embedding **相加**到输入 | **`<lang>` token 前置** |
 | 目标端语言标识 | decoder 起始 token | `decoder_start_token_id` | 不需要 | **完全没有** | **`<tgt_lang>` 作为 decoder 起始 token** |
@@ -31,7 +31,7 @@
 ### A1 · 目标端没有语言信号 —— 最严重
 
 ```python
-# v2: src/model.py
+# 早期: src/model.py
 def decode(self, memory, memory_mask, tgt_in):   # ← 没有语言参数
     x = self.tok_emb(tgt_in) + self.pos_emb(pos)
 ```
@@ -157,7 +157,7 @@ python -m src.evaluate --ckpt runs/v3/last.pt --data data/v3 --n 200 --beam 4
 
 ## 八、明确未做的事
 
-- `src/export_onnx.py`、`scripts/export_tflite.py`、`firmware/`：全部停留在 v2 接口
+- 设备侧导出与微控制器移植：不在本版范围内
   （旧的 embedding 相加 + greedy 图）。既然设备约束已解除，这些**暂不维护**，
   等模型定型后再按目标平台重做，不要拿它们验证新权重。
 - 蒸馏 / 回译扩数据：P0 拿到分数后再定，避免在管线还有 bug 时放大数据。

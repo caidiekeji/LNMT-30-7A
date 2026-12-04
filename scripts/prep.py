@@ -1,4 +1,4 @@
-"""v2 语料生产：中文枢轴 12 方向 + 八道质量闸门。
+"""v3 语料生产：中文枢轴 12 方向 + 八道质量闸门。
 
 用法（魔搭实例 /mnt/workspace 下）：
     python scripts/prep.py --out data/v3 --pairs zh-en,zh-ru,zh-ko,zh-vi,zh-ja,zh-de \

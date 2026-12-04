@@ -98,7 +98,7 @@ def main():
     check("LANGS 7 种", len(LANGS) == 7, str(LANGS))
 
     # ---------------------------------------------------------------- 2. CJK 分词单元
-    print("\n2) CJK 分词单元（逐字切 = v2 的 bug；8 字硬窗口 = v3.0 的 bug）")
+    print("\n2) CJK 分词单元（逐字切 = 老 bug；8 字硬窗口 = 早期 bug）")
     pieces = pretokenize("今天天气很好，我们一起去公园散步吧")
     body = [p for p in pieces if p not in "，。"]
     check("不是逐字切", all(len(p) > 1 for p in body), f"pieces={pieces}")
@@ -168,7 +168,7 @@ def main():
         r_zh, r_xx = ratio(held_zh), ratio(held_xx)
         print(f"  未见句 tokens/字符：中文 {r_zh:.2f} / 拉丁-西里尔 {r_xx:.2f}")
         # 8000 词表 + 未见过句子：0.80 左右。32k 词表在同一批语料上是 0.55-0.61。
-        # 判据放宽到 0.85 是因为这个自检只训 8k 词表；逐字切（v2）在任何词表下都 ≥1.0。
+        # 判据放宽到 0.85 是因为这个自检只训 8k 词表；逐字切在任何词表下都 ≥1.0。
         check(f"中文压缩率 {r_zh:.2f} ≤ 0.85（逐字切时为 1.05）", r_zh <= 0.85)
         check(f"拉丁/西里尔压缩率 {r_xx:.2f} ≤ 0.45", r_xx <= 0.45)
 

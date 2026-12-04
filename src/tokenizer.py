@@ -1,4 +1,4 @@
-"""Byte-level BPE tokenizer (GPT-2 style), designed to be portable to C on MCU.
+"""Byte-level BPE tokenizer (GPT-2 style), designed to be portable to C.
 
 Why byte-level BPE instead of SentencePiece
 -------------------------------------------
@@ -42,7 +42,7 @@ BYTE_OFFSET = LANG_OFFSET + NUM_LANGS  # byte b -> 11 + b
 FIRST_MERGE_ID = BYTE_OFFSET + 256     # 267
 
 # CJK / kana / hangul：把「同一个文字系统的一段连续文本」作为一个 piece，
-# 让 BPE 能在字与字之间合并（"我"+"们" -> 我们）。逐字切开会让 merge 层完全失效（v2 的病根）。
+# 让 BPE 能在字与字之间合并（"我"+"们" -> 我们）。逐字切开会让 merge 层完全失效（最早的病根）。
 #
 # 覆盖范围（v3.1 补全）：
 #   U+3400–9FFF  CJK 基本区

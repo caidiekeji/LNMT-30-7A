@@ -88,7 +88,7 @@ def main():
     p.add_argument("--log", default="runs/train.log")
     p.add_argument("--total", type=int, default=2214, help="总步数（2 epoch / 70 万对 = 2214）")
     p.add_argument("--batch-tokens", type=int, default=16384)
-    p.add_argument("--eval-log", default="runs/y66_v2/metrics.jsonl")
+    p.add_argument("--eval-log", default="runs/v3/metrics.jsonl")
     p.add_argument("--watch", type=int, default=0, help="刷新间隔秒数，0=只看一次")
     args = p.parse_args()
     while True:

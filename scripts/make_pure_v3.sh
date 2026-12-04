@@ -4,8 +4,8 @@
 #   bash scripts/make_pure_v3.sh
 #   -> dist/LNMT-30-7A-v3-pure.tar.gz
 #
-# 与 make_dist.sh 的区别：那份是审计包（带 baseline-v2 与 diff），这份是干净交付包，
-# 不含任何 v2 源码、ESP32 固件、TFLite 导出、GPU 平台脚本、预筛语料。
+# 只含当前版本在用的代码、脚本、测试、文档。
+# 不含历史版本源码、端侧导出资产、GPU 平台脚本、预筛语料。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -55,14 +55,14 @@ find "$STAGE" -name "__pycache__" -prune -exec rm -rf {} + 2>/dev/null || true
 find "$STAGE" -name "*.pyc" -delete 2>/dev/null || true
 find "$STAGE" -name ".DS_Store" -delete 2>/dev/null || true
 
-# ---- 自检：**代码、脚本、测试、配置**里不允许出现 v2 / 固件 / TFLite 依赖。
+# ---- 自检：**代码、脚本、测试、配置**里不允许出现端侧导出依赖。
 # docs/ 例外：CHANGES_V3 与 LESSONS 是审计材料，"旧实现错在哪"本身就是证据，
 # 删掉它们等于删掉复核依据。本脚本自身也要排除（它必须提到这些词）。
 if grep -rIl --exclude-dir=docs --exclude=make_pure_v3.sh \
-        "baseline-v2\|from v2\|import v2\|firmware/\|tflite" "$STAGE" >/dev/null 2>&1; then
-  echo "[fail] 代码里仍有 v2 / 固件 / TFLite 依赖："
+        "firmware/\|tflite\|export_tfl\|export_pd" "$STAGE" >/dev/null 2>&1; then
+  echo "[fail] 代码里仍有端侧导出依赖："
   grep -rIl --exclude-dir=docs --exclude=make_pure_v3.sh \
-       "baseline-v2\|from v2\|import v2\|firmware/\|tflite" "$STAGE"
+       "firmware/\|tflite\|export_tfl\|export_pd" "$STAGE"
   exit 1
 fi
 
